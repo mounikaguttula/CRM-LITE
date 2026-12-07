@@ -1,5 +1,13 @@
 const accessRequestService = require('../services/accessRequestService');
+const metadataService = require('../services/metadataService');
 const { successResponse, errorResponse } = require('../utils/response');
+
+const escapeHtml = (str) => String(str ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
 
 /**
  * Access Request Controller
@@ -35,11 +43,12 @@ const createAccessRequest = async (req, res, next) => {
 
 const getAccessRequests = async (req, res, next) => {
   try {
-    const organizationId = req.user.organization_id;
+    await metadataService.checkAdminPermission(req.user);
+    const organizationId = req.user?.organization_id;
     const { status } = req.query;
 
     if (!organizationId) {
-      return errorResponse(res, 'Organization ID is required in user session.', 400);
+      return errorResponse(res, 'Organization ID is required in user session.', 401);
     }
 
     const requests = await accessRequestService.getAccessRequests(organizationId, status);
@@ -51,8 +60,13 @@ const getAccessRequests = async (req, res, next) => {
 
 const approveAccessRequest = async (req, res, next) => {
   try {
+    await metadataService.checkAdminPermission(req.user);
     const { id } = req.params;
     const adminUser = req.user;
+
+    if (!adminUser?.organization_id) {
+      return errorResponse(res, 'Organization ID is required in user session.', 401);
+    }
 
     if (!id) {
       return errorResponse(res, 'Access request ID parameter is required.', 400);
@@ -67,9 +81,14 @@ const approveAccessRequest = async (req, res, next) => {
 
 const rejectAccessRequest = async (req, res, next) => {
   try {
+    await metadataService.checkAdminPermission(req.user);
     const { id } = req.params;
     const { reason, review_reason } = req.body;
     const adminUser = req.user;
+
+    if (!adminUser?.organization_id) {
+      return errorResponse(res, 'Organization ID is required in user session.', 401);
+    }
 
     if (!id) {
       return errorResponse(res, 'Access request ID parameter is required.', 400);
@@ -107,12 +126,17 @@ const handleActionToken = async (req, res, next) => {
       title = isApprove ? 'Access Request Already Approved' : 'Access Request Already Rejected';
     }
 
+    const safeFirstName = escapeHtml(result.first_name);
+    const safeLastName = escapeHtml(result.last_name || '');
+    const safeEmail = escapeHtml(result.email);
+    const safeFullName = safeLastName ? `${safeFirstName} ${safeLastName}` : safeFirstName;
+
     let description = isApprove
-      ? `Access request for <strong>${result.first_name} ${result.last_name || ''}</strong> (${result.email}) has been approved and activated.`
-      : `Access request for <strong>${result.first_name} ${result.last_name || ''}</strong> (${result.email}) has been rejected.`;
+      ? `Access request for <strong>${safeFullName}</strong> (${safeEmail}) has been approved and activated.`
+      : `Access request for <strong>${safeFullName}</strong> (${safeEmail}) has been rejected.`;
 
     if (isAlreadyProcessed) {
-      description = `This access request for <strong>${result.first_name} ${result.last_name || ''}</strong> (${result.email}) was <strong>already ${isApprove ? 'approved' : 'rejected'}</strong> previously. No further action is required.`;
+      description = `This access request for <strong>${safeFullName}</strong> (${safeEmail}) was <strong>already ${isApprove ? 'approved' : 'rejected'}</strong> previously. No further action is required.`;
     }
 
     const clientUrl = process.env.CLIENT_URL || 'http://localhost:3000';

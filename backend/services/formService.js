@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const supabase = require('../config/supabase');
 const { supabaseAdmin } = require('../config/supabase');
+const dbClient = supabaseAdmin || supabase;
 const objectService = require('./objectService');
 const emailService = require('./emailService');
 
@@ -16,7 +17,7 @@ const formService = {
     let submissionDefId = null;
 
     try {
-      const { data: defs, error: fetchErr } = await supabase
+      const { data: defs, error: fetchErr } = await dbClient
         .from('object_type_definitions')
         .select('id, api_name, organization_id')
         .or(`organization_id.eq.${organizationId},organization_id.is.null`);
@@ -31,7 +32,7 @@ const formService = {
       if (formDef) {
         formDefId = formDef.id;
       } else {
-        const { data: newFormDef, error: formInsertErr } = await supabase
+        const { data: newFormDef, error: formInsertErr } = await dbClient
           .from('object_type_definitions')
           .upsert([{
             id: 'd0eebc99-9c0b-4ef8-bb6d-6bb9bd380a45',
@@ -54,7 +55,7 @@ const formService = {
       if (submissionDef) {
         submissionDefId = submissionDef.id;
       } else {
-        const { data: newSubDef, error: subInsertErr } = await supabase
+        const { data: newSubDef, error: subInsertErr } = await dbClient
           .from('object_type_definitions')
           .upsert([{
             id: 'd0eebc99-9c0b-4ef8-bb6d-6bb9bd380a46',
@@ -96,7 +97,7 @@ const formService = {
   syncFormSubmissionCount: async (formId, organizationId) => {
     try {
       const { submissionDefId } = await formService.ensureFormObjectTypes(organizationId);
-      const { count } = await supabase
+      const { count } = await dbClient
         .from('universal_table')
         .select('id', { count: 'exact', head: true })
         .eq('organization_id', organizationId)
@@ -106,14 +107,14 @@ const formService = {
 
       const liveCount = typeof count === 'number' ? count : 0;
 
-      const { data: formRow } = await supabase
+      const { data: formRow } = await dbClient
         .from('universal_table')
         .select('data')
         .eq('id', formId)
         .single();
 
       if (formRow) {
-        await supabase
+        await dbClient
           .from('universal_table')
           .update({
             data: {
@@ -139,7 +140,7 @@ const formService = {
     const { formDefId, submissionDefId } = await formService.ensureFormObjectTypes(organizationId);
 
     // Fetch form records
-    const { data: formRows, error } = await supabase
+    const { data: formRows, error } = await dbClient
       .from('universal_table')
       .select('*')
       .eq('organization_id', organizationId)
@@ -153,7 +154,7 @@ const formService = {
     }
 
     // Fetch submission counts grouped by parent_id
-    const { data: subRows } = await supabase
+    const { data: subRows } = await dbClient
       .from('universal_table')
       .select('parent_id, data')
       .eq('organization_id', organizationId)
@@ -198,7 +199,7 @@ const formService = {
    * Get single form by ID for an organization
    */
   getFormById: async (formId, organizationId) => {
-    const { data: row, error } = await supabase
+    const { data: row, error } = await dbClient
       .from('universal_table')
       .select('*')
       .eq('id', formId)
@@ -214,7 +215,7 @@ const formService = {
 
     // Get live submission count strictly from active non-deleted submissions
     const { submissionDefId } = await formService.ensureFormObjectTypes(organizationId);
-    const { count } = await supabase
+    const { count } = await dbClient
       .from('universal_table')
       .select('id', { count: 'exact', head: true })
       .eq('organization_id', organizationId)
@@ -252,7 +253,7 @@ const formService = {
     const cleanSlug = slug.trim().toLowerCase();
 
     // Query universal_table where data->>'slug' equals cleanSlug
-    const { data: rows, error } = await supabase
+    const { data: rows, error } = await dbClient
       .from('universal_table')
       .select('*')
       .eq('is_deleted', false)
@@ -298,7 +299,7 @@ const formService = {
     if (!slug) slug = `form-${Date.now()}`;
 
     // Check slug uniqueness within organization
-    const { data: existingSlug } = await supabase
+    const { data: existingSlug } = await dbClient
       .from('universal_table')
       .select('id')
       .eq('organization_id', organizationId)
@@ -369,7 +370,7 @@ const formService = {
       updated_at: new Date().toISOString(),
     };
 
-    const { data: inserted, error } = await supabase
+    const { data: inserted, error } = await dbClient
       .from('universal_table')
       .insert([newRow])
       .select()
@@ -395,7 +396,7 @@ const formService = {
 
     if (slug !== existing.slug) {
       const { formDefId } = await formService.ensureFormObjectTypes(organizationId);
-      const { data: existingSlug } = await supabase
+      const { data: existingSlug } = await dbClient
         .from('universal_table')
         .select('id')
         .eq('organization_id', organizationId)
@@ -422,7 +423,7 @@ const formService = {
       lead_mapping: payload.lead_mapping || existing.lead_mapping,
     };
 
-    const { data: updated, error } = await supabase
+    const { data: updated, error } = await dbClient
       .from('universal_table')
       .update({
         name,
@@ -448,7 +449,7 @@ const formService = {
    * Soft delete a form
    */
   deleteForm: async (formId, organizationId, userId) => {
-    const { error } = await supabase
+    const { error } = await dbClient
       .from('universal_table')
       .update({
         is_deleted: true,
@@ -579,7 +580,7 @@ const formService = {
       const emailLower = email.toLowerCase().trim();
       const { submissionDefId } = await formService.ensureFormObjectTypes(organizationId);
 
-      const { data: existingSubs } = await supabase
+      const { data: existingSubs } = await dbClient
         .from('universal_table')
         .select('id, data')
         .eq('organization_id', organizationId)
@@ -708,7 +709,7 @@ const formService = {
       updated_at: new Date().toISOString(),
     };
 
-    const { data: insertedSub, error: subErr } = await supabase
+    const { data: insertedSub, error: subErr } = await dbClient
       .from('universal_table')
       .insert([newSubRow])
       .select()
@@ -721,14 +722,14 @@ const formService = {
 
     // Update total_submissions on form record asynchronously
     try {
-      const { count } = await supabase
+      const { count } = await dbClient
         .from('universal_table')
         .select('id', { count: 'exact', head: true })
         .eq('parent_id', form.id)
         .eq('object_type_id', submissionDefId)
         .eq('is_deleted', false);
 
-      await supabase
+      await dbClient
         .from('universal_table')
         .update({
           data: {
@@ -756,7 +757,7 @@ const formService = {
   listSubmissions: async (formId, organizationId) => {
     const { submissionDefId } = await formService.ensureFormObjectTypes(organizationId);
 
-    const { data: rows, error } = await supabase
+    const { data: rows, error } = await dbClient
       .from('universal_table')
       .select('*')
       .eq('organization_id', organizationId)
@@ -799,7 +800,7 @@ const formService = {
   deleteSubmission: async (formId, submissionId, organizationId, userId) => {
     const { submissionDefId } = await formService.ensureFormObjectTypes(organizationId);
 
-    const { error } = await supabase
+    const { error } = await dbClient
       .from('universal_table')
       .update({
         is_deleted: true,
@@ -841,7 +842,7 @@ const formService = {
     const { submissionDefId } = await formService.ensureFormObjectTypes(organizationId);
 
     // Verify all submission IDs belong to this form and organization
-    const { data: validRows, error: fetchErr } = await supabase
+    const { data: validRows, error: fetchErr } = await dbClient
       .from('universal_table')
       .select('id, data')
       .eq('organization_id', organizationId)
@@ -870,7 +871,7 @@ const formService = {
           attendance_status: attendanceStatus,
         };
 
-        const { error: updateErr } = await supabase
+        const { error: updateErr } = await dbClient
           .from('universal_table')
           .update({
             data: updatedData,
@@ -926,9 +927,10 @@ const formService = {
     let validRecipients = [];
     let skippedCount = 0;
     let invalidCount = 0;
+    let allSubmissions = [];
 
     if (targetAudience !== 'custom') {
-      const allSubmissions = await formService.listSubmissions(formId, organizationId);
+      allSubmissions = await formService.listSubmissions(formId, organizationId);
       let targetSubmissions = allSubmissions;
 
       // Filter to specific submission IDs if provided (for "Email Selected" feature)
@@ -1091,13 +1093,13 @@ const formService = {
         if (recipient.subIds && recipient.subIds.length > 0) {
           for (const sId of recipient.subIds) {
             try {
-              const { data: currentSubRow } = await supabase
+              const { data: currentSubRow } = await dbClient
                 .from('universal_table')
                 .select('data')
                 .eq('id', sId)
                 .single();
 
-              await supabase
+              await dbClient
                 .from('universal_table')
                 .update({
                   data: {

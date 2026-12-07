@@ -1,4 +1,5 @@
 const jwt = require('jsonwebtoken');
+const { verifyToken } = require('../utils/jwt');
 const { errorResponse } = require('../utils/response');
 const auditService = require('../services/auditService');
 const supabase = require('../config/supabase');
@@ -14,10 +15,9 @@ const authMiddleware = async (req, res, next) => {
   }
 
   const token = authHeader.split(' ')[1];
-  const secret = process.env.JWT_SECRET || 'super_secret_jwt_key_change_in_production';
 
   try {
-    const decoded = jwt.verify(token, secret);
+    const decoded = verifyToken(token);
     req.user = decoded;
 
     // Skip idle-timeout enforcement for explicit session control endpoints (/idle-timeout and /ping)
@@ -25,45 +25,49 @@ const authMiddleware = async (req, res, next) => {
       return next();
     }
 
-    // Idle Timeout Enforcement (Default: 1 hour / 3,600,000 ms)
-    if (req.user && req.user.id && req.user.organization_id) {
-      const timeoutMs = process.env.IDLE_TIMEOUT_MS ? parseInt(process.env.IDLE_TIMEOUT_MS, 10) : 3600000;
-      const client = getClient();
+    // Idle Timeout & Session Revocation Enforcement (Default: 1 hour / 3,600,000 ms)
+    if (!req.user || !req.user.id || !req.user.organization_id) {
+      return errorResponse(res, 'Unauthorized: Invalid session claims.', 401);
+    }
 
-      const { data: sessionRow } = await client
-        .from('audit_logs')
-        .select('*')
-        .eq('organization_id', req.user.organization_id)
-        .eq('user_id', req.user.id)
-        .eq('event_type', 'LOGIN')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+    const timeoutMs = process.env.IDLE_TIMEOUT_MS ? parseInt(process.env.IDLE_TIMEOUT_MS, 10) : 3600000;
+    const client = getClient();
 
-      if (sessionRow) {
-        const lastActivityStr = sessionRow.details?.last_activity_at || sessionRow.created_at;
-        const lastActivityTime = new Date(lastActivityStr).getTime();
-        const now = Date.now();
+    const { data: sessionRow, error: sessionErr } = await client
+      .from('audit_logs')
+      .select('*')
+      .eq('organization_id', req.user.organization_id)
+      .eq('user_id', req.user.id)
+      .in('event_type', ['LOGIN', 'LOGOUT', 'SESSION_EXPIRED', 'PASSWORD_RESET'])
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-        if (now - lastActivityTime > timeoutMs) {
-          await auditService.endSession({
-            organization_id: req.user.organization_id,
-            user_id: req.user.id,
-            reason: 'SESSION_EXPIRED',
-            logout_reason: 'IDLE_TIMEOUT',
-          });
-          return errorResponse(res, 'Session expired due to inactivity.', 401);
-        }
+    if (sessionErr || !sessionRow || sessionRow.event_type !== 'LOGIN') {
+      return errorResponse(res, 'Unauthorized: Session has ended or been revoked. Please log in again.', 401);
+    }
 
-        // Background requests MUST NOT update last_activity_at.
-        // Only requests explicitly marked as user activity update it.
-        if (String(req.headers['x-user-activity']) === '1') {
-          auditService.updateLastActivity({
-            organization_id: req.user.organization_id,
-            user_id: req.user.id,
-          });
-        }
-      }
+    const lastActivityStr = sessionRow.details?.last_activity_at || sessionRow.created_at;
+    const lastActivityTime = new Date(lastActivityStr).getTime();
+    const now = Date.now();
+
+    if (now - lastActivityTime > timeoutMs) {
+      await auditService.endSession({
+        organization_id: req.user.organization_id,
+        user_id: req.user.id,
+        reason: 'SESSION_EXPIRED',
+        logout_reason: 'IDLE_TIMEOUT',
+      });
+      return errorResponse(res, 'Session expired due to inactivity.', 401);
+    }
+
+    // Background requests MUST NOT update last_activity_at.
+    // Only requests explicitly marked as user activity update it.
+    if (String(req.headers['x-user-activity']) === '1') {
+      auditService.updateLastActivity({
+        organization_id: req.user.organization_id,
+        user_id: req.user.id,
+      });
     }
 
     return next();

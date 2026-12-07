@@ -178,12 +178,13 @@ function FormSubmissionsPage() {
     if (audience === 'unsent') {
       setSelectedSubmissions(new Set());
     }
-    const contactEmail = form?.header_content?.webinar_contact_email || form?.data?.header_content?.webinar_contact_email || 'mounika@csnow.io';
+    const contactEmail = form?.header_content?.webinar_contact_email || form?.data?.header_content?.webinar_contact_email || '';
     if (!emailSubject) {
       setEmailSubject(`Important Update regarding ${form?.name || 'Webinar'}`);
     }
     if (!emailBody) {
-      setEmailBody(`Hi {{FirstName}},\n\nThank you for registering for ${form?.name || 'our webinar'}.\n\nIf you have any further questions, please contact us at ${contactEmail}.\n\nBest regards,\nEvent Team`);
+      const contactLine = contactEmail ? `\n\nIf you have any further questions, please contact us at ${contactEmail}.` : '';
+      setEmailBody(`Hi {{FirstName}},\n\nThank you for registering for ${form?.name || 'our webinar'}.${contactLine}\n\nBest regards,\nEvent Team`);
     }
   };
 

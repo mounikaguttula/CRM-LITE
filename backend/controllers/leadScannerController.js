@@ -1,17 +1,17 @@
 const objectService = require('../services/objectService');
 const metadataService = require('../services/metadataService');
 
-const RECAPTCHA_SECRET = process.env.RECAPTCHA_SECRET || '6LdcTZ8sAAAAAPSRxmKLXkzRzRn6KnLeIfvVG-fs';
+const getRecaptchaSecret = () => process.env.RECAPTCHA_SECRET || '';
 
 /**
  * Verify Google reCAPTCHA Token via Google's API
  */
-const verifyCaptchaWithGoogle = async (token) => {
+const verifyCaptchaWithGoogle = async (token, secret) => {
   const response = await fetch('https://www.google.com/recaptcha/api/siteverify', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      secret: RECAPTCHA_SECRET,
+      secret,
       response: token,
     }).toString(),
   });
@@ -24,6 +24,12 @@ const verifyCaptchaWithGoogle = async (token) => {
  */
 const verifyCaptcha = async (req, res, next) => {
   try {
+    const secret = getRecaptchaSecret();
+    if (!secret) {
+      console.error('[reCAPTCHA Backend] ❌ RECAPTCHA_SECRET is not configured.');
+      return res.status(503).json({ success: false, message: 'CAPTCHA verification is not configured.' });
+    }
+
     const token = req.body?.token;
 
     console.log(`[reCAPTCHA Backend] 🔑 Captcha verify request received. Token length: ${token?.length}`);
@@ -32,7 +38,7 @@ const verifyCaptcha = async (req, res, next) => {
     }
 
     console.log('[reCAPTCHA Backend] 📡 Sending token to Google siteverify...');
-    const verifyData = await verifyCaptchaWithGoogle(token);
+    const verifyData = await verifyCaptchaWithGoogle(token, secret);
     console.log('[reCAPTCHA Backend] 📊 Google siteverify response:', JSON.stringify(verifyData));
 
     if (!verifyData || !verifyData.success) {
@@ -67,12 +73,18 @@ const saveScannedLead = async (req, res, next) => {
     }
 
     // 1. Strict reCAPTCHA verification: token MUST be provided and verified with Google exactly once
+    const secret = getRecaptchaSecret();
+    if (!secret) {
+      console.error('[LeadScanner] ❌ RECAPTCHA_SECRET is not configured.');
+      return res.status(503).json({ success: false, message: 'CAPTCHA verification is not configured.' });
+    }
+
     if (!captchaToken) {
       return res.status(400).json({ success: false, error: 'Please complete the Google reCAPTCHA check before saving.' });
     }
 
     console.log('[LeadScanner] 📡 Verifying reCAPTCHA token with Google API for submission...');
-    const verifyRes = await verifyCaptchaWithGoogle(captchaToken);
+    const verifyRes = await verifyCaptchaWithGoogle(captchaToken, secret);
     console.log('[LeadScanner] 📊 Google siteverify result:', JSON.stringify(verifyRes));
 
     // 2. Strict validation: Reject with HTTP 400 (NOT 401) if Google verification fails or returns false

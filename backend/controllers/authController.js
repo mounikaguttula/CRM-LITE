@@ -1,17 +1,20 @@
 const authService = require('../services/authService');
 const auditService = require('../services/auditService');
+const userService = require('../services/userService');
 const { successResponse, errorResponse } = require('../utils/response');
 const supabase = require('../config/supabase');
-const { signToken } = require('../utils/jwt');
+const { supabaseAdmin } = require('../config/supabase');
+const { signToken, getJwtSecret } = require('../utils/jwt');
+const { validatePasswordStrength } = require('../utils/passwordPolicy');
 const emailService = require('../services/emailService');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_change_in_production';
+const dbClient = supabaseAdmin || supabase;
+const hashResetToken = (jti) => crypto.createHash('sha256').update(String(jti || '')).digest('hex');
 
-// In-memory stores for security
-const activeResetTokens = new Map(); // key: jti (token UUID), value: { email, expiresAt, used }
+// In-memory rate-limit store for forgotPassword (reset tokens themselves are persisted in PostgreSQL)
 const passwordResetLimiter = new Map(); // key: `${ip}:${email}`, value: Array of timestamps
 
 const login = async (req, res, next) => {
@@ -31,13 +34,33 @@ const login = async (req, res, next) => {
 
 const registerOrganization = async (req, res, next) => {
   try {
-    const { orgName, domain, adminEmail, adminPassword, adminName } = req.body;
+    const {
+      orgName,
+      domain,
+      companyCode,
+      organizationCode,
+      adminEmail,
+      adminPassword,
+      adminName,
+      firstName,
+      lastName,
+    } = req.body;
 
     if (!orgName || !adminEmail || !adminPassword) {
       return errorResponse(res, 'Organization name, admin email, and admin password are required.', 400);
     }
 
-    const result = await authService.registerOrganization({ orgName, domain, adminEmail, adminPassword, adminName });
+    const result = await authService.registerOrganization({
+      orgName,
+      domain,
+      companyCode,
+      organizationCode,
+      adminEmail,
+      adminPassword,
+      adminName,
+      firstName,
+      lastName,
+    });
     return successResponse(res, result, 'Organization registered successfully.', 201);
   } catch (err) {
     next(err);
@@ -72,7 +95,7 @@ const forgotPassword = async (req, res, next) => {
     passwordResetLimiter.set(limitKey, requests);
 
     // 2. Query user from database to verify existence
-    const { data: user, error } = await supabase
+    const { data: user, error } = await dbClient
       .from('users')
       .select('*, organization(*)')
       .eq('email', cleanEmail)
@@ -81,19 +104,29 @@ const forgotPassword = async (req, res, next) => {
     // 3. User Enumeration Prevention: If user exists, send link; if not, do nothing but return 200 OK.
     if (user && user.status === 'active') {
       const tokenUuid = crypto.randomUUID();
-      const expiresAt = now + 15 * 60 * 1000; // 15 minutes
+      const nowIso = new Date(now).toISOString();
+      const expiresAtIso = new Date(now + 15 * 60 * 1000).toISOString(); // 15 minutes
+      const tokenHash = hashResetToken(tokenUuid);
 
-      // Store in memory map
-      activeResetTokens.set(tokenUuid, {
-        email: cleanEmail,
-        expiresAt,
-        used: false,
-      });
+      // Persist hashed reset token and expiry directly on public.users (replaces any prior token)
+      const { error: updateErr } = await dbClient
+        .from('users')
+        .update({
+          password_reset_token_hash: tokenHash,
+          password_reset_expires_at: expiresAtIso,
+          updated_at: nowIso,
+        })
+        .eq('id', user.id)
+        .eq('organization_id', user.organization_id);
+
+      if (updateErr) {
+        throw { statusCode: 500, message: `Failed to persist password reset token: ${updateErr.message}` };
+      }
 
       // Sign short-lived JWT (15 mins)
       const token = jwt.sign(
         { email: cleanEmail, type: 'password_reset', jti: tokenUuid },
-        JWT_SECRET,
+        getJwtSecret(),
         { expiresIn: '15m' }
       );
 
@@ -125,7 +158,7 @@ const verifyResetToken = async (req, res, next) => {
     // 1. Verify and decode JWT
     let decoded;
     try {
-      decoded = jwt.verify(token, JWT_SECRET);
+      decoded = jwt.verify(token, getJwtSecret());
     } catch (err) {
       return errorResponse(res, 'Invalid or expired password reset link. Please request a new one.', 401);
     }
@@ -136,54 +169,44 @@ const verifyResetToken = async (req, res, next) => {
       return errorResponse(res, 'Invalid token claim details.', 401);
     }
 
-    // 2. Look up token in activeResetTokens Map
-    const storedToken = activeResetTokens.get(jti);
-    if (!storedToken) {
-      return errorResponse(res, 'Password reset link is invalid or has expired.', 401);
-    }
-
-    if (storedToken.used) {
-      return errorResponse(res, 'This password reset link has already been used. Please request a new one.', 401);
-    }
-
-    if (Date.now() > storedToken.expiresAt) {
-      activeResetTokens.delete(jti);
-      return errorResponse(res, 'Password reset link has expired. Please request a new one.', 401);
-    }
-
-    // 3. Mark as used (One-Time Use constraint)
-    storedToken.used = true;
-    activeResetTokens.set(jti, storedToken);
-
-    // 4. Retrieve user record
-    const { data: user, error } = await supabase
+    // 2. Atomically consume token on public.users (single-use, unexpired)
+    const nowIso = new Date().toISOString();
+    const tokenHash = hashResetToken(jti);
+    const { data: user, error } = await dbClient
       .from('users')
-      .select('*, organization(*)')
-      .eq('email', email)
+      .update({
+        password_reset_token_hash: null,
+        password_reset_expires_at: null,
+        updated_at: nowIso,
+      })
+      .eq('password_reset_token_hash', tokenHash)
+      .gt('password_reset_expires_at', nowIso)
+      .select('*, organization(*), roles(*)')
       .maybeSingle();
 
     if (error || !user || (user.status !== 'active' && user.status !== 'invited')) {
-      return errorResponse(res, 'The user account is no longer active or could not be found.', 401);
+      return errorResponse(res, 'Password reset link is invalid, expired, or has already been used. Please request a new one.', 401);
     }
 
     // If this was an invite token, activate the user account
     if (user.status === 'invited') {
-      await supabase
+      await dbClient
         .from('users')
         .update({ status: 'active', updated_at: new Date().toISOString() })
         .eq('id', user.id);
     }
 
-    // 5. Generate standard long-lived token (7d)
+    // 5. Generate standard long-lived token (7d) using trusted DB role
     const fullName = `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.name || user.email;
     const initials = fullName.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase();
+    const resolvedRole = user.roles?.role_name || 'User';
 
     const tokenPayload = {
       id: user.id,
       email: user.email,
       name: fullName,
-      role: user.role_id ? 'Administrator' : 'User',
-      role_id: user.role_id,
+      role: resolvedRole,
+      role_id: user.role_id || null,
       organization_id: user.organization_id,
     };
 
@@ -193,8 +216,8 @@ const verifyResetToken = async (req, res, next) => {
       id: user.id,
       name: fullName,
       email: user.email,
-      role: user.role_id ? 'Administrator' : 'User',
-      role_id: user.role_id,
+      role: resolvedRole,
+      role_id: user.role_id || null,
       organization_id: user.organization_id,
       avatar: initials || 'U',
       organization: user.organization ? {
@@ -241,21 +264,30 @@ const resetPassword = async (req, res, next) => {
       return errorResponse(res, 'Password is required.', 400);
     }
 
-    if (password.length < 6) {
-      return errorResponse(res, 'Password must be at least 6 characters long.', 400);
-    }
+    validatePasswordStrength(password);
 
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
 
-    const { error } = await supabase
+    const { error } = await dbClient
       .from('users')
-      .update({ password_hash: passwordHash, updated_at: new Date().toISOString() })
+      .update({
+        password_hash: passwordHash,
+        password_reset_token_hash: null,
+        password_reset_expires_at: null,
+        updated_at: new Date().toISOString(),
+      })
       .eq('id', userId);
 
     if (error) {
       return errorResponse(res, `Failed to update password: ${error.message}`, 400);
     }
+
+    await auditService.revokeUserSessions({
+      organization_id: req.user?.organization_id,
+      user_id: userId,
+      reason: 'PASSWORD_RESET',
+    });
 
     return successResponse(res, null, 'Password reset successfully.');
   } catch (err) {
@@ -317,15 +349,92 @@ const idleTimeout = async (req, res, next) => {
   }
 };
 
+const verifyInvite = async (req, res, next) => {
+  try {
+    const { token } = req.body || {};
+    if (!token) {
+      return errorResponse(res, 'Invitation token is required.', 400);
+    }
+
+    const inviteInfo = await userService.verifyInvitationToken(token);
+    return successResponse(res, inviteInfo, 'Invitation verified.');
+  } catch (err) {
+    next(err);
+  }
+};
+
+const completeInvite = async (req, res, next) => {
+  try {
+    const { token, password } = req.body || {};
+    if (!token) {
+      return errorResponse(res, 'Invitation token is required.', 400);
+    }
+    if (!password) {
+      return errorResponse(res, 'Password is required.', 400);
+    }
+
+    const user = await userService.completeInvitation(token, password);
+
+    const fullName = `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.name || user.email;
+    const initials = fullName.split(' ').filter(Boolean).map((n) => n[0]).join('').slice(0, 2).toUpperCase();
+    const resolvedRole = user.roles?.role_name || 'User';
+
+    const tokenPayload = {
+      id: user.id,
+      email: user.email,
+      name: fullName,
+      role: resolvedRole,
+      role_id: user.role_id || null,
+      organization_id: user.organization_id,
+    };
+
+    const sessionToken = signToken(tokenPayload);
+
+    const userProfile = {
+      id: user.id,
+      first_name: user.first_name,
+      last_name: user.last_name,
+      name: fullName,
+      email: user.email,
+      role: resolvedRole,
+      role_id: user.role_id || null,
+      organization_id: user.organization_id,
+      avatar: initials || 'U',
+      organization: user.organization ? {
+        id: user.organization.id,
+        name: user.organization.organization_name,
+        code: user.organization.organization_code,
+        plan: user.organization.subscription_plan,
+      } : null,
+    };
+
+    try {
+      await auditService.startSession({
+        organization_id: user.organization_id,
+        user_id: user.id,
+        user_email: user.email,
+        name: fullName,
+      });
+    } catch (auditErr) {
+      console.error('❌ Audit startSession error in completeInvite:', auditErr.message);
+    }
+
+    return successResponse(res, { token: sessionToken, user: userProfile }, 'Account activated successfully.');
+  } catch (err) {
+    next(err);
+  }
+};
+
 module.exports = {
   login,
   registerOrganization,
   forgotPassword,
   verifyResetToken,
+  verifyInvite,
+  completeInvite,
   resetPassword,
   getMe,
   logout,
   ping,
   idleTimeout,
-  __resetTokens: activeResetTokens,
 };

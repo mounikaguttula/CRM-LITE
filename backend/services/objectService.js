@@ -4,65 +4,17 @@ const dbClient = supabaseAdmin || supabase;
 const metadataService = require('./metadataService');
 const validationRuleService = require('./validationRuleService');
 const dateTimeUtils = require('../utils/dateTimeUtils');
+const {
+  CORE_METADATA_KEYS,
+  sanitizePostgrestFilter,
+  escapeIlikePattern,
+  stripUnreadableFields,
+  enforceWritableFields,
+  parseNumericValue,
+} = require('../utils/recordSanitizer');
 
 // Helper to validate UUID format to prevent PostgreSQL syntax errors
 const isUuid = (val) => Boolean(val && typeof val === 'string' && /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.test(val.trim()));
-
-const parseNumericValue = (val) => {
-  if (typeof val === 'number') return isFinite(val) ? val : null;
-  if (val === null || val === undefined) return null;
-  let s = String(val).trim();
-  if (s === '' || dateTimeUtils.isPlaceholder(s)) return null;
-
-  let isNegative = false;
-  if (s.startsWith('(') && s.endsWith(')')) {
-    isNegative = true;
-    s = s.slice(1, -1).trim();
-  } else if (s.startsWith('-')) {
-    isNegative = true;
-    s = s.slice(1).trim();
-  }
-
-  // Currency symbols ($ £ € ₹ ¥) or 3-letter currency code (USD, EUR, GBP, etc.)
-  const currencyMatch = s.match(/^($|£|€|₹|¥|[A-Za-z]{3})s*/);
-  if (currencyMatch) {
-    s = s.slice(currencyMatch[0].length).trim();
-    if (!isNegative && s.startsWith('-')) {
-      isNegative = true;
-      s = s.slice(1).trim();
-    }
-  }
-
-  // Financial & SI magnitude multipliers: K (thousand), M (million), B (billion), T (trillion)
-  let multiplier = 1;
-  const suffixMatch = s.match(/([kmbtsKMBTS])$/);
-  if (suffixMatch) {
-    const suf = suffixMatch[1].toUpperCase();
-    if (suf === 'K') multiplier = 1e3;
-    else if (suf === 'M') multiplier = 1e6;
-    else if (suf === 'B') multiplier = 1e9;
-    else if (suf === 'T') multiplier = 1e12;
-    s = s.slice(0, -1).trim();
-  }
-
-  // Reject if remaining string contains negative signs
-  if (s.includes('-')) return null;
-
-  // Validate format:
-  // 1) Standard: 1,500,000 or 50,000
-  // 2) Indian lakh format: 12,34,567 or 50,00,000
-  // 3) Plain integers/decimals: 50000 or 45.5
-  const isFormattedNumber = /^(\d{1,2}(,\d{2})*,\d{3}|\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/.test(s);
-  if (!isFormattedNumber) {
-    return null;
-  }
-
-  const cleanStr = s.replace(/,/g, '');
-  const num = Number(cleanStr);
-  if (isNaN(num) || !isFinite(num)) return null;
-
-  return isNegative ? -(num * multiplier) : (num * multiplier);
-};
 
 const cleanImportValue = (val) => {
   if (val === null || val === undefined) return '';
@@ -241,7 +193,7 @@ const validateParentRelationship = async (parentId, expectedObjectKey, organizat
     };
   }
 
-  const { data: parentRow, error } = await supabase
+  const { data: parentRow, error } = await dbClient
     .from('universal_table')
     .select('id, organization_id, object_type_id, name, data, is_deleted')
     .eq('id', parentId)
@@ -280,7 +232,7 @@ const validateParentRelationship = async (parentId, expectedObjectKey, organizat
 const resolveContactCompanyTokens = async (contactId, organizationId = null) => {
   if (!isUuid(contactId)) return [];
   try {
-    let q = supabase
+    let q = dbClient
       .from('universal_table')
       .select('parent_id, data')
       .eq('id', contactId)
@@ -315,7 +267,7 @@ const resolveContactCompanyTokens = async (contactId, organizationId = null) => 
 const resolveCompanyContactTokens = async (companyId, organizationId = null) => {
   if (!isUuid(companyId)) return [];
   try {
-    let q = supabase
+    let q = dbClient
       .from('universal_table')
       .select('secondary_parent_id, data')
       .eq('id', companyId)
@@ -352,7 +304,7 @@ const resolveParentByName = async (nameInput, targetObjectKey, organizationId, f
 
   const cleanName = nameInput.trim().toLowerCase();
 
-  const { data: rows, error } = await supabase
+  const { data: rows, error } = await dbClient
     .from('universal_table')
     .select('id, name, data')
     .eq('object_type_id', targetDef.id)
@@ -688,7 +640,7 @@ const objectService = {
     }
 
     if (isPaginated) {
-      let query = supabase
+      let query = dbClient
         .from('universal_table')
         .select('*', { count: 'exact' })
         .eq('is_deleted', false)
@@ -705,15 +657,17 @@ const objectService = {
       }
 
       if (options.search) {
-        const searchClean = String(options.search).trim();
+        const searchClean = escapeIlikePattern(options.search);
         if (searchClean) {
           query = query.ilike('name', `%${searchClean}%`);
         }
       }
 
       if (options.status && options.status !== 'ALL') {
-        const cleanStatus = String(options.status).trim();
-        query = query.or(`status.ilike.%${cleanStatus}%,data->>status.ilike.%${cleanStatus}%,data->>stage.ilike.%${cleanStatus}%`);
+        const cleanStatus = escapeIlikePattern(sanitizePostgrestFilter(options.status));
+        if (cleanStatus) {
+          query = query.or(`status.ilike.%${cleanStatus}%,data->>status.ilike.%${cleanStatus}%,data->>stage.ilike.%${cleanStatus}%`);
+        }
       }
 
       if (options.related_to && isUuid(options.related_to)) {
@@ -760,11 +714,19 @@ const objectService = {
         }
       }
 
-      const sortCol = (options.sortBy === 'name' || options.sortBy === 'title')
-        ? 'name'
-        : (options.sortBy === 'status' || options.sortBy === 'stage')
-        ? 'status'
-        : 'created_at';
+      let sortCol = 'created_at';
+      if (options.sortBy === 'name' || options.sortBy === 'title') {
+        sortCol = 'name';
+      } else if (options.sortBy === 'status' || options.sortBy === 'stage') {
+        sortCol = 'status';
+      } else if (options.sortBy === 'updated_at') {
+        sortCol = 'updated_at';
+      } else if (options.sortBy && options.sortBy !== 'created_at' && options.sortBy !== 'created_date') {
+        const safeSortKey = String(options.sortBy).replace(/[^a-zA-Z0-9_]/g, '');
+        if (safeSortKey) {
+          sortCol = `data->>${safeSortKey}`;
+        }
+      }
 
       const isAsc = String(options.sortOrder || 'desc').toLowerCase() === 'asc';
       query = query.order(sortCol, { ascending: isAsc });
@@ -833,7 +795,7 @@ const objectService = {
     let hasMore = true;
 
     while (hasMore) {
-      let query = supabase
+      let query = dbClient
         .from('universal_table')
         .select('*')
         .eq('is_deleted', false)
@@ -852,15 +814,17 @@ const objectService = {
       }
 
       if (options.search) {
-        const searchClean = String(options.search).trim();
+        const searchClean = escapeIlikePattern(options.search);
         if (searchClean) {
           query = query.ilike('name', `%${searchClean}%`);
         }
       }
 
       if (options.status && options.status !== 'ALL') {
-        const cleanStatus = String(options.status).trim();
-        query = query.or(`status.ilike.%${cleanStatus}%,data->>status.ilike.%${cleanStatus}%,data->>stage.ilike.%${cleanStatus}%`);
+        const cleanStatus = escapeIlikePattern(sanitizePostgrestFilter(options.status));
+        if (cleanStatus) {
+          query = query.or(`status.ilike.%${cleanStatus}%,data->>status.ilike.%${cleanStatus}%,data->>stage.ilike.%${cleanStatus}%`);
+        }
       }
 
       if (options.related_to && isUuid(options.related_to)) {
@@ -936,7 +900,7 @@ const objectService = {
    * Fetch single record by ID from universal_table.
    */
   getRecordById: async (objectKey, id, organizationId) => {
-    let query = supabase
+    let query = dbClient
       .from('universal_table')
       .select('*')
       .eq('id', id)
@@ -983,8 +947,8 @@ const objectService = {
       }
     }
 
-    // Execute active custom validation rules
-    const vErrorsCreate = await validationRuleService.validateRecord(objectKey, payload, organizationId).catch(() => []);
+    // Execute active custom validation rules (surface engine errors instead of bypassing)
+    const vErrorsCreate = await validationRuleService.validateRecord(objectKey, payload, organizationId);
     if (vErrorsCreate.length > 0) {
       throw { statusCode: 400, message: vErrorsCreate.join(' | ') };
     }
@@ -1151,7 +1115,7 @@ const objectService = {
       updated_at: new Date().toISOString(),
     };
 
-    const { data: row, error } = await supabase
+    const { data: row, error } = await dbClient
       .from('universal_table')
       .insert([newRow])
       .select()
@@ -1460,7 +1424,7 @@ const objectService = {
             }
           }
 
-          const { data: contactRows, error: cErr } = await supabase
+          const { data: contactRows, error: cErr } = await dbClient
             .from('universal_table')
             .select('id, organization_id, object_type_id, is_deleted')
             .in('id', combinedIncomingTokens);
@@ -1574,7 +1538,7 @@ const objectService = {
       updated_at: new Date().toISOString(),
     };
 
-    const { data: row, error } = await supabase
+    const { data: row, error } = await dbClient
       .from('universal_table')
       .update(updatePayload)
       .eq('id', id)
@@ -1630,19 +1594,19 @@ const objectService = {
     }
 
     // Unlink child relationship foreign keys prior to hard delete
-    await supabase
+    await dbClient
       .from('universal_table')
       .update({ parent_id: null })
       .eq('parent_id', id)
       .eq('organization_id', organizationId);
 
-    await supabase
+    await dbClient
       .from('universal_table')
       .update({ secondary_parent_id: null })
       .eq('secondary_parent_id', id)
       .eq('organization_id', organizationId);
 
-    const { error } = await supabase
+    const { error } = await dbClient
       .from('universal_table')
       .delete()
       .eq('id', id)
@@ -1681,23 +1645,28 @@ const objectService = {
     const objectTypeId = targetObjectType?.id;
 
     const perms = await metadataService.getPermissions(user);
+    if (perms?.__denied) {
+      throw { statusCode: 403, message: "You don't have permission to delete this record." };
+    }
+
     let objPerm = perms ? (perms[cleanKey] || perms[keySingular] || perms[keyPlural]) : null;
 
     if (!objPerm) {
-      const uRole = String(user?.role || '').toLowerCase();
-      const isAdmin = uRole.includes('admin');
-      const isCrmManager = uRole === 'crm manager';
-      const isReadOnly = uRole.includes('read only') || uRole.includes('viewer');
-
-      if (isReadOnly) {
-        objPerm = { canDelete: false, viewAll: false, modifyAll: false };
-      } else {
-        objPerm = { canDelete: isAdmin || isCrmManager, viewAll: isAdmin || isCrmManager, modifyAll: isAdmin };
+      // Fail closed when no explicit permission entry exists; never trust JWT user.role
+      const resolvedRole = String(perms?.role || '').toLowerCase();
+      const isDbAdmin = Boolean(perms?.role_id) && resolvedRole.includes('admin');
+      if (!isDbAdmin) {
+        throw { statusCode: 403, message: "You don't have permission to delete this record." };
       }
+      objPerm = { canDelete: true, viewAll: true, modifyAll: true };
+    }
+
+    if (objPerm.canDelete !== true) {
+      throw { statusCode: 403, message: "You don't have permission to delete this record." };
     }
 
     // 2. Fetch all requested records in a SINGLE query
-    let fetchQuery = supabase
+    let fetchQuery = dbClient
       .from('universal_table')
       .select('*')
       .eq('organization_id', organizationId)
@@ -1740,9 +1709,9 @@ const objectService = {
         }
       }
 
-      // Record-level scope evaluation
+      // Record-level scope evaluation (viewAll never grants delete)
       const isOwner = record.owner_id === user.id || record.created_by === user.id;
-      const hasFullScope = Boolean(objPerm && (objPerm.viewAll !== false || objPerm.modifyAll !== false));
+      const hasFullScope = Boolean(objPerm && objPerm.modifyAll === true);
 
       if (!hasFullScope && !isOwner) {
         failedResults.push({ id, reason: "Access Denied: You don't have permission to delete this record." });
@@ -1754,19 +1723,19 @@ const objectService = {
 
     // 4. Unlink child relationship foreign keys & perform single bulk hard-delete query
     if (allowedIds.length > 0) {
-      await supabase
+      await dbClient
         .from('universal_table')
         .update({ parent_id: null })
         .in('parent_id', allowedIds)
         .eq('organization_id', organizationId);
 
-      await supabase
+      await dbClient
         .from('universal_table')
         .update({ secondary_parent_id: null })
         .in('secondary_parent_id', allowedIds)
         .eq('organization_id', organizationId);
 
-      const { error: deleteErr } = await supabase
+      const { error: deleteErr } = await dbClient
         .from('universal_table')
         .delete()
         .in('id', allowedIds)
@@ -2076,7 +2045,7 @@ const objectService = {
       const validLookupUuids = Array.from(genericLookupUuidsSet).filter(isUuid);
       if (validLookupUuids.length > 0) {
         relationshipPromises.push(
-          supabase
+          dbClient
             .from('universal_table')
             .select('id, organization_id, object_type_id, name, data, is_deleted')
             .in('id', validLookupUuids)
@@ -2085,7 +2054,7 @@ const objectService = {
             })
         );
         relationshipPromises.push(
-          supabase
+          dbClient
             .from('users')
             .select('id, organization_id')
             .in('id', validLookupUuids)
@@ -2109,7 +2078,7 @@ const objectService = {
     if (genericLookupNamesByTargetMap.size > 0) {
       for (const [targetObjId, nameSet] of genericLookupNamesByTargetMap.entries()) {
         relationshipPromises.push(
-          supabase
+          dbClient
             .from('universal_table')
             .select('id, organization_id, object_type_id, name, data, is_deleted')
             .eq('organization_id', organizationId)
@@ -2136,7 +2105,7 @@ const objectService = {
       const validUuids = Array.from(companyIdsSet).filter(id => isUuid(id));
       if (validUuids.length > 0) {
         relationshipPromises.push(
-          supabase
+          dbClient
             .from('universal_table')
             .select('id, organization_id, object_type_id, name, data, is_deleted')
             .in('id', validUuids)
@@ -2152,7 +2121,7 @@ const objectService = {
       const validUuids = Array.from(contactIdsSet).filter(id => isUuid(id));
       if (validUuids.length > 0) {
         relationshipPromises.push(
-          supabase
+          dbClient
             .from('universal_table')
             .select('id, organization_id, object_type_id, name, data, is_deleted')
             .in('id', validUuids)
@@ -2168,7 +2137,7 @@ const objectService = {
       const validUuids = Array.from(segmentIdsSet).filter(id => isUuid(id));
       if (validUuids.length > 0) {
         relationshipPromises.push(
-          supabase
+          dbClient
             .from('universal_table')
             .select('id, organization_id, object_type_id, name, data, is_deleted')
             .in('id', validUuids)
@@ -2182,7 +2151,7 @@ const objectService = {
     // Company Name and External ID lookup
     if ((companyNamesSet.size > 0 || companyIdsSet.size > 0) && companyObjectType) {
       relationshipPromises.push(
-        supabase
+        dbClient
           .from('universal_table')
           .select('id, organization_id, object_type_id, name, data, is_deleted')
           .eq('organization_id', organizationId)
@@ -2213,7 +2182,7 @@ const objectService = {
     // Contact Name lookup
     if (contactNamesSet.size > 0 && contactObjectType) {
       relationshipPromises.push(
-        supabase
+        dbClient
           .from('universal_table')
           .select('id, organization_id, object_type_id, name, data, is_deleted')
           .eq('organization_id', organizationId)
@@ -2234,7 +2203,7 @@ const objectService = {
     // Segment Name and External ID lookup
     if ((segmentNamesSet.size > 0 || segmentIdsSet.size > 0) && segmentObjectType) {
       relationshipPromises.push(
-        supabase
+        dbClient
           .from('universal_table')
           .select('id, organization_id, object_type_id, name, data, is_deleted')
           .eq('organization_id', organizationId)
@@ -2679,13 +2648,26 @@ const objectService = {
 
         const isUpdateRow = Boolean(existingRecord && (importMode === 'upsert' || importMode === 'update_only'));
 
-        const cleanPayload = {};
-        for (const [pk, pv] of Object.entries(payload)) {
-          cleanPayload[pk] = cleanImportValue(pv);
+        if (isUpdateRow) {
+          if (resolvedOptions.objPerm && resolvedOptions.objPerm.canUpdate === false) {
+            throw { statusCode: 403, message: "Access Denied: You don't have permission to update this record." };
+          }
+          if (resolvedOptions.objPerm?.modifyAll !== true && existingRecord.owner_id !== resolvedUserId) {
+            throw { statusCode: 403, message: "Access Denied: You don't have permission to update this record." };
+          }
         }
-        delete cleanPayload.__rowNum;
-        INTERNAL_ID_KEYS.forEach(k => delete cleanPayload[k]);
-        EXTERNAL_ID_KEYS.forEach(k => delete cleanPayload[k]);
+
+        const rawCleanPayload = {};
+        for (const [pk, pv] of Object.entries(payload)) {
+          rawCleanPayload[pk] = cleanImportValue(pv);
+        }
+        delete rawCleanPayload.__rowNum;
+        INTERNAL_ID_KEYS.forEach(k => delete rawCleanPayload[k]);
+        EXTERNAL_ID_KEYS.forEach(k => delete rawCleanPayload[k]);
+
+        const cleanPayload = resolvedOptions.fieldPermissions
+          ? enforceWritableFields(rawCleanPayload, fields, resolvedOptions.fieldPermissions, isUpdateRow ? 'update' : 'create')
+          : rawCleanPayload;
 
         if (isSegmentObject) {
           // Normalize and strictly validate Object Type values:
@@ -3693,7 +3675,7 @@ const objectService = {
         return copy;
       });
 
-      const { data: insertedData, error: bulkInsertErr } = await supabase
+      const { data: insertedData, error: bulkInsertErr } = await dbClient
         .from('universal_table')
         .insert(rowsToInsert)
         .select();
@@ -3737,7 +3719,7 @@ const objectService = {
           delete singlePayload.__rowIdentifier;
           delete singlePayload.__resolvedSegmentIds;
 
-          const { data: singleInserted, error: singleErr } = await supabase
+          const { data: singleInserted, error: singleErr } = await dbClient
             .from('universal_table')
             .insert([singlePayload])
             .select()
@@ -3922,6 +3904,10 @@ const objectService = {
       errors: errorDetails
     };
   },
+  stripUnreadableFields,
+  enforceWritableFields,
+  sanitizePostgrestFilter,
+  parseNumericValue,
 };
 
 module.exports = objectService;

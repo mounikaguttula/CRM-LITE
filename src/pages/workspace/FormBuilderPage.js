@@ -262,7 +262,7 @@ const generateUUID = () => {
   const [createLeadOnSubmit, setCreateLeadOnSubmit] = useState(true);
   const [sendConfirmationEmail, setSendConfirmationEmail] = useState(true);
   const [confirmationSubject, setConfirmationSubject] = useState('Thank you for registering!');
-  const [confirmationBody, setConfirmationBody] = useState('Hi {first_name},\n\nThank you for registering for {event_title}! We look forward to having you join us.\n\nBest regards,\nTRACKnow Team');
+  const [confirmationBody, setConfirmationBody] = useState('Hi {first_name},\n\nThank you for registering for {event_title}! We look forward to having you join us.\n\nBest regards,\nFounderCRM Team');
 
   useEffect(() => {
     fetchOrgMedia();

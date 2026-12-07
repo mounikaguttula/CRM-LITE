@@ -10,6 +10,7 @@ const { successResponse } = require('../utils/response');
 const getRoles = async (req, res, next) => {
   try {
     const organizationId = req.user?.organization_id;
+    if (!organizationId) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: 'Organization context missing.' });
     const roles = await roleService.getRolesByOrganization(organizationId);
     return res.status(200).json(roles);
   } catch (err) {
@@ -21,6 +22,7 @@ const getRoleDetails = async (req, res, next) => {
   try {
     const roleId = req.params.id || req.params.roleId;
     const organizationId = req.user?.organization_id;
+    if (!organizationId) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: 'Organization context missing.' });
     const details = await roleService.getRoleDetails(roleId, organizationId);
     return res.status(200).json(details);
   } catch (err) {
@@ -31,6 +33,7 @@ const getRoleDetails = async (req, res, next) => {
 const createRole = async (req, res, next) => {
   try {
     const organizationId = req.user?.organization_id;
+    if (!organizationId) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: 'Organization context missing.' });
 
     // Check authority: user must be allowed to create/manage target role
     await roleService.canManageRole(req.user, { role_name: req.body?.name || req.body?.role_name || 'Custom Role', organization_id: organizationId }, organizationId);
@@ -58,6 +61,7 @@ const updateRole = async (req, res, next) => {
   try {
     const roleId = req.params.id || req.params.roleId;
     const organizationId = req.user?.organization_id;
+    if (!organizationId) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: 'Organization context missing.' });
 
     // Verify role management authority & self-role permission modification protection
     await roleService.canManageRole(req.user, roleId, organizationId);
@@ -84,6 +88,7 @@ const updateRole = async (req, res, next) => {
 const updateRoleHierarchy = async (req, res, next) => {
   try {
     const organizationId = req.user?.organization_id;
+    if (!organizationId) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: 'Organization context missing.' });
     const hierarchy = req.body?.hierarchy || req.body;
 
     if (!Array.isArray(hierarchy) || hierarchy.length === 0) {

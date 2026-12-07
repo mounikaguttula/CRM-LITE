@@ -87,11 +87,12 @@ function getModuleMeta(key, obj) {
 
 
 function ObjectManager({ onSelectObject }) {
-  const { permissions } = useWorkspace();
+  const { permissions, currentUser } = useWorkspace();
+  const isAdmin = String(currentUser?.role || currentUser?.role_name || '').toLowerCase().includes('admin');
   const objDefPerm = permissions ? (permissions['object_definition'] || permissions['object'] || permissions['custom_module'] || permissions['module']) : null;
-  const canCreateModule = objDefPerm ? objDefPerm.canCreate !== false : true;
-  const canUpdateModule = objDefPerm ? (objDefPerm.canUpdate !== false && objDefPerm.canEdit !== false) : true;
-  const canDeleteModule = objDefPerm ? objDefPerm.canDelete !== false : true;
+  const canCreateModule = objDefPerm ? Boolean(objDefPerm.canCreate || objDefPerm.can_create) : isAdmin;
+  const canUpdateModule = objDefPerm ? Boolean(objDefPerm.canUpdate || objDefPerm.can_update || objDefPerm.canEdit) : isAdmin;
+  const canDeleteModule = objDefPerm ? Boolean(objDefPerm.canDelete || objDefPerm.can_delete) : isAdmin;
 
   const [objectTypes, setObjectTypes] = useState({});
   const [loading, setLoading] = useState(true);
@@ -101,7 +102,6 @@ function ObjectManager({ onSelectObject }) {
 
   /* Dropdown & Modals State */
   const [openMenuKey, setOpenMenuKey] = useState(null);
-  const [editCustomModule, setEditCustomModule] = useState(null);
   const [deleteConfirmModule, setDeleteConfirmModule] = useState(null);
 
 
@@ -657,35 +657,6 @@ function ObjectManager({ onSelectObject }) {
                             type="button"
                             onClick={() => {
                               setOpenMenuKey(null);
-                              setEditCustomModule({ key, displayName, description: item.obj?.description || '' });
-                            }}
-                            style={{
-                              width: '100%',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              padding: '6px 8px',
-                              borderRadius: '5px',
-                              border: 'none',
-                              background: 'transparent',
-                              color: '#1c2033',
-                              fontSize: '0.74rem',
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                              textAlign: 'left',
-                            }}
-                            onMouseOver={(e) => e.currentTarget.style.background = '#f1f5f9'}
-                            onMouseOut={(e) => e.currentTarget.style.background = 'transparent'}
-                          >
-                            <Pencil size={12} style={{ color: '#7c3aed' }} />
-                            <span>Edit Module</span>
-                          </button>
-
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenMenuKey(null);
                               setDeleteConfirmModule({ key, displayName });
                             }}
                             style={{
@@ -810,115 +781,6 @@ function ObjectManager({ onSelectObject }) {
                 Delete Custom Module
               </button>
             </div>
-          </div>
-        </div>,
-        document.body
-      )}
-
-
-      {/* ── EDIT CUSTOM MODULE MODAL ── */}
-      {editCustomModule && createPortal(
-        <div
-          style={{
-            position: 'fixed', inset: 0, zIndex: 99999,
-            background: 'rgba(15,19,48,0.55)', backdropFilter: 'blur(8px)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            padding: '24px 16px', animation: 'fadeIn 0.2s ease',
-          }}
-          onClick={() => setEditCustomModule(null)}
-        >
-          <div
-            style={{
-              width: '100%', maxWidth: 460, borderRadius: 14, padding: '22px 26px',
-              background: '#ffffff', boxShadow: '0 24px 60px -12px rgba(15,19,48,0.25)',
-              position: 'relative', animation: 'slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              onClick={() => setEditCustomModule(null)}
-              style={{
-                position: 'absolute', top: 14, right: 14, width: 26, height: 26,
-                borderRadius: 6, border: 'none', background: '#f1f5f9', color: '#64748b',
-                cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
-              }}
-            >
-              <X size={14} />
-            </button>
-
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-              <div style={{ width: 36, height: 36, borderRadius: 9, background: 'rgba(168,85,247,0.1)', color: '#a855f7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <Pencil size={17} />
-              </div>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#1c2033' }}>
-                  Edit {editCustomModule.displayName}
-                </h3>
-                <span className="font-mono" style={{ fontSize: '0.7rem', color: '#8990ac' }}>{editCustomModule.key}</span>
-              </div>
-            </div>
-
-
-            <form onSubmit={async (e) => {
-              e.preventDefault();
-              setEditCustomModule(null);
-              await loadMeta(true);
-            }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: '#1c2033', marginBottom: 4 }}>
-                    Module Display Name
-                  </label>
-                  <input
-                    type="text"
-                    defaultValue={editCustomModule.displayName}
-                    style={{
-                      width: '100%', padding: '8px 10px', borderRadius: 7,
-                      border: '1px solid #cbd5e1', fontSize: '0.84rem', color: '#1c2033', outline: 'none',
-                    }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: '#1c2033', marginBottom: 4 }}>
-                    Description
-                  </label>
-                  <textarea
-                    rows={2}
-                    defaultValue={editCustomModule.description}
-                    placeholder="Briefly describe what this custom module tracks..."
-                    style={{
-                      width: '100%', padding: '8px 10px', borderRadius: 7,
-                      border: '1px solid #cbd5e1', fontSize: '0.82rem', color: '#1c2033', outline: 'none', resize: 'vertical',
-                    }}
-                  />
-                </div>
-              </div>
-
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-                <button
-                  type="button"
-                  onClick={() => setEditCustomModule(null)}
-                  style={{
-                    padding: '7px 14px', borderRadius: 7, border: '1px solid #cbd5e1',
-                    background: 'transparent', color: '#475569', fontSize: '0.8rem',
-                    fontWeight: 600, cursor: 'pointer',
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="orbit-btn-primary"
-                  style={{
-                    padding: '7px 16px', borderRadius: 7, fontSize: '0.8rem', fontWeight: 700,
-                  }}
-                >
-                  Save Changes
-                </button>
-              </div>
-            </form>
           </div>
         </div>,
         document.body

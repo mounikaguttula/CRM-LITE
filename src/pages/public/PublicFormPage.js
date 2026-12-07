@@ -247,12 +247,12 @@ function PublicFormPage() {
   const formTypeVal = (form.form_type || '').toLowerCase();
   const presetLayoutVal = (appearance.preset_layout || '').toLowerCase();
   const isWebinarForm = formTypeVal === 'webinar_registration' || presetLayoutVal === 'event_registration';
-  const webinarContactEmail = headerContent.webinar_contact_email || form.webinar_contact_email || form.data?.webinar_contact_email || form.data?.header_content?.webinar_contact_email || 'mounika@csnow.io';
+  const webinarContactEmail = headerContent.webinar_contact_email || form.webinar_contact_email || form.data?.webinar_contact_email || form.data?.header_content?.webinar_contact_email || '';
   const primaryColor = appearance.primary_color || '#4f46e5';
   const fontFamily = appearance.font_family || 'Inter';
   const borderRadius = appearance.border_radius || '12px';
   const heroBgImage = headerContent.hero_bg_image || 'https://images.unsplash.com/photo-1550745165-9bc0b252726f?w=1200';
-  const brandName = headerContent.brand_name !== undefined ? headerContent.brand_name : 'TRACKnow';
+  const brandName = headerContent.brand_name !== undefined ? headerContent.brand_name : 'FounderCRM';
 
   const showNavLinks = headerContent.show_nav_links !== false;
   const navLink1Text = headerContent.nav_link1_text || 'About';
@@ -809,10 +809,15 @@ function PublicFormPage() {
         <div>
           {brandName && <div style={{ color: '#ffffff', fontWeight: 800, fontSize: '0.95rem' }}>{brandName}</div>}
           <div style={{ marginTop: 4, color: '#64748b' }}>
-            {footer.copyright_text || '© 2026 TRACKnow Inc. All rights reserved.'} • {' '}
-            <a href={footer.privacy_url || 'https://tracknow.com/privacy'} target="_blank" rel="noreferrer" style={{ color: '#818cf8', textDecoration: 'none' }}>
-              Privacy Policy
-            </a>
+            {footer.copyright_text || `© ${new Date().getFullYear()} ${brandName || 'FounderCRM'}. All rights reserved.`}
+            {footer.privacy_url && (
+              <>
+                {' • '}
+                <a href={footer.privacy_url} target="_blank" rel="noreferrer" style={{ color: '#818cf8', textDecoration: 'none' }}>
+                  Privacy Policy
+                </a>
+              </>
+            )}
           </div>
         </div>
 

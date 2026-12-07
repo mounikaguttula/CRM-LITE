@@ -1,7 +1,7 @@
 const objectService = require('../services/objectService');
 const metadataService = require('../services/metadataService');
 const auditService = require('../services/auditService');
-const { successResponse } = require('../utils/response');
+const { successResponse, errorResponse } = require('../utils/response');
 
 
 /**
@@ -72,6 +72,21 @@ const getRecords = async (req, res, next) => {
     }
 
     const records = await objectService.listRecords(objectType, organizationId, options);
+
+    const objDef = metadataService.getObjectDefinition
+      ? await metadataService.getObjectDefinition(objectType, organizationId).catch(() => null)
+      : null;
+    const fields = objDef?.fields || [];
+    const fieldPermissions = perms?.fieldPermissions || {};
+    if (Array.isArray(records)) {
+      return res.status(200).json(records.map((r) => objectService.stripUnreadableFields(r, fields, fieldPermissions)));
+    }
+    if (records && Array.isArray(records.data)) {
+      return res.status(200).json({
+        ...records,
+        data: records.data.map((r) => objectService.stripUnreadableFields(r, fields, fieldPermissions)),
+      });
+    }
     return res.status(200).json(records);
   } catch (err) {
     if (err?.statusCode === 403) {
@@ -91,9 +106,15 @@ const getRecordById = async (req, res, next) => {
     const record = await objectService.getRecordById(objectType, id, organizationId);
 
     // Enforce permission and record-level scope check
-    await metadataService.checkPermission(req.user, objectType, 'read', record);
+    const perms = await metadataService.getPermissions(req.user);
+    await metadataService.checkPermission(req.user, objectType, 'read', record, perms);
 
-    return successResponse(res, record, `${objectType} record fetched successfully.`);
+    const objDef = metadataService.getObjectDefinition
+      ? await metadataService.getObjectDefinition(objectType, organizationId).catch(() => null)
+      : null;
+    const filteredRecord = objectService.stripUnreadableFields(record, objDef?.fields || [], perms?.fieldPermissions || {});
+
+    return successResponse(res, filteredRecord, `${objectType} record fetched successfully.`);
   } catch (err) {
     next(err);
   }
@@ -166,10 +187,20 @@ const createRecord = async (req, res, next) => {
     const userId = req.user?.id;
 
     // Enforce permission check
-    await metadataService.checkPermission(req.user, objectType, 'create');
+    const perms = await metadataService.getPermissions(req.user);
+    const objPerm = getPermForObject(perms, objectType);
 
     if (Array.isArray(req.body)) {
-      const importMode = req.query.importMode || req.headers['x-import-mode'] || 'upsert';
+      const importMode = String(req.query.importMode || req.headers['x-import-mode'] || 'upsert').toLowerCase().trim();
+      if (importMode === 'update_only') {
+        await metadataService.checkPermission(req.user, objectType, 'update', null, perms);
+      } else if (importMode === 'upsert') {
+        await metadataService.checkPermission(req.user, objectType, 'create', null, perms);
+        await metadataService.checkPermission(req.user, objectType, 'update', null, perms);
+      } else {
+        await metadataService.checkPermission(req.user, objectType, 'create', null, perms);
+      }
+
       const targetSegment = req.query.target_segment || req.query.targetSegmentId || req.query.target_segment_id || req.headers['x-target-segment'];
       const dateFormatPreference = req.query.dateFormatPreference || req.headers['x-date-format-preference'] || req.body.__dateFormatPreference || null;
       const sourceTimezone = req.query.sourceTimezone || req.headers['x-source-timezone'] || req.body.__sourceTimezone || null;
@@ -181,6 +212,8 @@ const createRecord = async (req, res, next) => {
         dateFormatPreference,
         sourceTimezone,
         dstFallBackPolicy,
+        objPerm,
+        fieldPermissions: perms?.fieldPermissions || {},
       });
 
       const isSuccess = (bulkResult.createdCount > 0 || bulkResult.updatedCount > 0);
@@ -212,8 +245,18 @@ const createRecord = async (req, res, next) => {
       });
     }
 
-    validateMeaningfulPayload(objectType, req.body);
-    const record = await objectService.createRecord(objectType, req.body, organizationId, userId, { clientTimezone: req.headers['x-client-timezone'] });
+    await metadataService.checkPermission(req.user, objectType, 'create', null, perms);
+
+    const objDef = metadataService.getObjectDefinition
+      ? await metadataService.getObjectDefinition(objectType, organizationId).catch(() => null)
+      : null;
+    const fields = objDef?.fields || [];
+    const fieldPermissions = perms?.fieldPermissions || {};
+    const sanitizedPayload = objectService.enforceWritableFields(req.body, fields, fieldPermissions, 'create');
+
+    validateMeaningfulPayload(objectType, sanitizedPayload);
+    const record = await objectService.createRecord(objectType, sanitizedPayload, organizationId, userId, { clientTimezone: req.headers['x-client-timezone'] });
+    const filteredRecord = objectService.stripUnreadableFields(record, fields, fieldPermissions);
 
     // Log audit activity after successful creation
     auditService.logUserActivity({
@@ -221,11 +264,11 @@ const createRecord = async (req, res, next) => {
       user_id: userId,
       action: 'CREATE',
       module: objectType,
-      record_id: record?.id || null,
+      record_id: filteredRecord?.id || null,
       description: `Created ${objectType}`,
     }).catch((auditErr) => console.error('❌ Audit log error in createRecord:', auditErr.message));
 
-    return successResponse(res, record, `${objectType} record created successfully.`, 201);
+    return successResponse(res, filteredRecord, `${objectType} record created successfully.`, 201);
   } catch (err) {
     next(err);
   }
@@ -243,9 +286,18 @@ const updateRecord = async (req, res, next) => {
     const existing = await objectService.getRecordById(objectType, id, organizationId);
 
     // Enforce permission and record-level scope check
-    await metadataService.checkPermission(req.user, objectType, 'update', existing);
+    const perms = await metadataService.getPermissions(req.user);
+    await metadataService.checkPermission(req.user, objectType, 'update', existing, perms);
 
-    const record = await objectService.updateRecord(objectType, id, req.body, organizationId, userId, { clientTimezone: req.headers['x-client-timezone'] });
+    const objDef = metadataService.getObjectDefinition
+      ? await metadataService.getObjectDefinition(objectType, organizationId).catch(() => null)
+      : null;
+    const fields = objDef?.fields || [];
+    const fieldPermissions = perms?.fieldPermissions || {};
+    const sanitizedPayload = objectService.enforceWritableFields(req.body, fields, fieldPermissions, 'update');
+
+    const record = await objectService.updateRecord(objectType, id, sanitizedPayload, organizationId, userId, { clientTimezone: req.headers['x-client-timezone'] });
+    const filteredRecord = objectService.stripUnreadableFields(record, fields, fieldPermissions);
 
     // Log audit activity after successful update
     auditService.logUserActivity({
@@ -257,7 +309,7 @@ const updateRecord = async (req, res, next) => {
       description: `Updated ${objectType}`,
     }).catch((auditErr) => console.error('❌ Audit log error in updateRecord:', auditErr.message));
 
-    return successResponse(res, record, `${objectType} record updated successfully.`);
+    return successResponse(res, filteredRecord, `${objectType} record updated successfully.`);
   } catch (err) {
     next(err);
   }

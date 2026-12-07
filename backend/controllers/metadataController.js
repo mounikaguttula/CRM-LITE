@@ -7,6 +7,24 @@ const { successResponse } = require('../utils/response');
  * Metadata Controller
  * Handles all platform metadata endpoints.
  */
+const resolveAuthorizedOrgId = (req) => {
+  const sessionOrgId = req.user?.organization_id;
+  if (!sessionOrgId) {
+    const err = new Error('Unauthorized: missing organization context.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  const paramOrgId = req.params?.organizationId;
+  if (paramOrgId && String(paramOrgId) !== String(sessionOrgId)) {
+    const err = new Error('Forbidden: Organization scope mismatch.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  return sessionOrgId;
+};
+
 const getPlatformMetadata = async (req, res, next) => {
   try {
     const forceRefresh = req.query.refresh === 'true';
@@ -19,7 +37,7 @@ const getPlatformMetadata = async (req, res, next) => {
 
 const getObjectDefinitions = async (req, res, next) => {
   try {
-    const organizationId = req.params.organizationId || req.user?.organization_id;
+    const organizationId = resolveAuthorizedOrgId(req);
     const objects = await metadataService.getObjectDefinitions(organizationId);
     return successResponse(res, objects, 'Object definitions retrieved successfully.');
   } catch (err) {
@@ -29,8 +47,8 @@ const getObjectDefinitions = async (req, res, next) => {
 
 const createObjectDefinition = async (req, res, next) => {
   try {
-    await metadataService.checkPermission(req.user, 'object_definition', 'create');
-    const organizationId = req.params.organizationId || req.user?.organization_id;
+    const organizationId = resolveAuthorizedOrgId(req);
+    await metadataService.checkAdminPermission(req.user);
     const newObj = await metadataService.createObjectDefinition(req.body, organizationId);
     
     auditService.logSetupActivity({
@@ -45,6 +63,7 @@ const createObjectDefinition = async (req, res, next) => {
 
     return res.status(201).json(newObj);
   } catch (err) {
+    if (err?.statusCode === 401) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: err.message });
     if (err?.statusCode === 403) return res.status(403).json({ statusCode: 403, error: 'Forbidden', message: err.message });
     let errorMsg = err.message || 'Failed to create object definition.';
     if (errorMsg.includes('unique constraint') || errorMsg.includes('already exists') || errorMsg.includes('duplicate key')) {
@@ -57,7 +76,7 @@ const createObjectDefinition = async (req, res, next) => {
 const getObjectFields = async (req, res, next) => {
   try {
     const objectType = req.params.objectType || req.params.objectTypeId;
-    const organizationId = req.params.organizationId || req.user?.organization_id;
+    const organizationId = resolveAuthorizedOrgId(req);
     const meta = await metadataService.getObjectDefinition(objectType, organizationId);
     return res.status(200).json(meta.fields);
   } catch (err) {
@@ -68,7 +87,7 @@ const getObjectFields = async (req, res, next) => {
 const getObjectViews = async (req, res, next) => {
   try {
     const objectType = req.params.objectType || req.params.objectTypeId;
-    const organizationId = req.params.organizationId || req.user?.organization_id;
+    const organizationId = resolveAuthorizedOrgId(req);
     const meta = await metadataService.getObjectDefinition(objectType, organizationId);
     return res.status(200).json(meta.views);
   } catch (err) {
@@ -78,7 +97,7 @@ const getObjectViews = async (req, res, next) => {
 
 const getNavigation = async (req, res, next) => {
   try {
-    const organizationId = req.params.organizationId || req.user?.organization_id;
+    const organizationId = resolveAuthorizedOrgId(req);
     const permissions = await metadataService.getPermissions(req.user);
     const nav = await metadataService.getNavigation(organizationId, null, permissions);
     return successResponse(res, nav, 'Navigation items retrieved successfully.');
@@ -98,9 +117,9 @@ const getPermissions = async (req, res, next) => {
 
 const createObjectField = async (req, res, next) => {
   try {
-    await metadataService.checkPermission(req.user, 'object_field', 'create');
+    const organizationId = resolveAuthorizedOrgId(req);
+    await metadataService.checkAdminPermission(req.user);
     const objectType = req.params.objectType || req.params.objectTypeId || req.body.objectType;
-    const organizationId = req.params.organizationId || req.user?.organization_id;
     const newField = await metadataService.createField(objectType, req.body, organizationId);
 
     auditService.logSetupActivity({
@@ -115,6 +134,7 @@ const createObjectField = async (req, res, next) => {
 
     return res.status(201).json(newField);
   } catch (err) {
+    if (err?.statusCode === 401) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: err.message });
     if (err?.statusCode === 403) return res.status(403).json({ statusCode: 403, error: 'Forbidden', message: err.message });
     let errorMsg = err.message || 'Failed to create field in database.';
     if (errorMsg.includes('unique constraint') || errorMsg.includes('already exists') || errorMsg.includes('duplicate key')) {
@@ -126,10 +146,10 @@ const createObjectField = async (req, res, next) => {
 
 const updateObjectField = async (req, res, next) => {
   try {
-    await metadataService.checkPermission(req.user, 'object_field', 'update');
+    const organizationId = resolveAuthorizedOrgId(req);
+    await metadataService.checkAdminPermission(req.user);
     const objectType = req.params.objectType || req.params.objectTypeId || req.body.objectType;
     const fieldId = req.params.fieldId || req.body.id;
-    const organizationId = req.params.organizationId || req.user?.organization_id;
 
     const updatedField = await metadataService.updateField(objectType, fieldId, req.body, organizationId, req.user);
 
@@ -145,6 +165,7 @@ const updateObjectField = async (req, res, next) => {
 
     return res.status(200).json(updatedField);
   } catch (err) {
+    if (err?.statusCode === 401) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: err.message });
     if (err?.statusCode === 403) return res.status(403).json({ statusCode: 403, error: 'Forbidden', message: err.message });
     if (err?.statusCode === 404) return res.status(404).json({ statusCode: 404, error: 'Not Found', message: err.message });
     if (err?.statusCode === 400) return res.status(400).json({ statusCode: 400, error: 'Bad Request', message: err.message });
@@ -154,10 +175,10 @@ const updateObjectField = async (req, res, next) => {
 
 const resetObjectFieldOverride = async (req, res, next) => {
   try {
-    await metadataService.checkPermission(req.user, 'object_field', 'update');
+    const organizationId = resolveAuthorizedOrgId(req);
+    await metadataService.checkAdminPermission(req.user);
     const objectType = req.params.objectType || req.params.objectTypeId || req.body.objectType;
     const fieldId = req.params.fieldId || req.body.id;
-    const organizationId = req.params.organizationId || req.user?.organization_id;
 
     const restoredField = await metadataService.resetFieldOverride(objectType, fieldId, organizationId, req.user);
 
@@ -173,6 +194,7 @@ const resetObjectFieldOverride = async (req, res, next) => {
 
     return res.status(200).json(restoredField);
   } catch (err) {
+    if (err?.statusCode === 401) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: err.message });
     if (err?.statusCode === 403) return res.status(403).json({ statusCode: 403, error: 'Forbidden', message: err.message });
     if (err?.statusCode === 404) return res.status(404).json({ statusCode: 404, error: 'Not Found', message: err.message });
     if (err?.statusCode === 400) return res.status(400).json({ statusCode: 400, error: 'Bad Request', message: err.message });
@@ -182,10 +204,10 @@ const resetObjectFieldOverride = async (req, res, next) => {
 
 const deleteObjectField = async (req, res, next) => {
   try {
-    await metadataService.checkPermission(req.user, 'object_field', 'delete');
+    const organizationId = resolveAuthorizedOrgId(req);
+    await metadataService.checkAdminPermission(req.user);
     const objectType = req.params.objectType || req.params.objectTypeId;
     const fieldId = req.params.fieldId;
-    const organizationId = req.params.organizationId || req.user?.organization_id;
     await metadataService.deleteField(objectType, fieldId, organizationId);
 
     auditService.logSetupActivity({
@@ -200,16 +222,18 @@ const deleteObjectField = async (req, res, next) => {
 
     return res.status(200).json({ success: true, message: 'Field deleted successfully.' });
   } catch (err) {
+    if (err?.statusCode === 401) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: err.message });
     if (err?.statusCode === 403) return res.status(403).json({ statusCode: 403, error: 'Forbidden', message: err.message });
-    return res.status(400).json({ error: err.message || 'Failed to delete field from database.' });
+    if (err?.statusCode === 404) return res.status(404).json({ statusCode: 404, error: 'Not Found', message: err.message });
+    return res.status(err?.statusCode || 400).json({ error: err.message || 'Failed to delete field from database.' });
   }
 };
 
 const deleteObjectDefinition = async (req, res, next) => {
   try {
-    await metadataService.checkPermission(req.user, 'object_definition', 'delete');
+    const organizationId = resolveAuthorizedOrgId(req);
+    await metadataService.checkAdminPermission(req.user);
     const objectType = req.params.objectType || req.params.objectTypeId;
-    const organizationId = req.params.organizationId || req.user?.organization_id;
     await metadataService.deleteObjectDefinition(objectType, organizationId);
 
     auditService.logSetupActivity({
@@ -223,6 +247,7 @@ const deleteObjectDefinition = async (req, res, next) => {
 
     return res.status(200).json({ success: true, message: 'Custom module deleted successfully.' });
   } catch (err) {
+    if (err?.statusCode === 401) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: err.message });
     if (err?.statusCode === 403) return res.status(403).json({ statusCode: 403, error: 'Forbidden', message: err.message });
     return res.status(400).json({ error: err.message || 'Failed to delete custom module from database.' });
   }
@@ -230,7 +255,7 @@ const deleteObjectDefinition = async (req, res, next) => {
 
 const getSetupFields = async (req, res, next) => {
   try {
-    const organizationId = req.params.organizationId || req.user?.organization_id;
+    const organizationId = resolveAuthorizedOrgId(req);
     const fields = await metadataService.getAllFields(organizationId);
     return res.status(200).json(fields);
   } catch (err) {
@@ -487,11 +512,7 @@ const getPageLayout = async (req, res, next) => {
 
 const savePageLayout = async (req, res, next) => {
   try {
-    const roleName = String(req.user?.role?.name || req.user?.role_name || req.user?.role || '').toLowerCase();
-    const isAdmin = roleName.includes('admin') || roleName.includes('administrator') || req.user?.is_admin === true;
-    if (!isAdmin) {
-      return res.status(403).json({ success: false, message: 'Only administrators can edit page layouts.' });
-    }
+    await metadataService.checkAdminPermission(req.user);
 
     const objectType = req.params.objectType || req.params.objectTypeId;
     const organizationId = req.user?.organization_id;

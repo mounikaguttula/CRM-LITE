@@ -182,7 +182,11 @@ function renderMarkdown(text) {
 
 // Inline markdown: bold, italic, inline code, emoji passthrough
 function inlineMarkdown(text) {
-  return text
+  const escaped = String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return escaped
     .replace(/\*\*(.*?)\*\*/g, '<strong style="font-weight:700;color:#1e293b">$1</strong>')
     .replace(/\*(.*?)\*/g, '<em>$1</em>')
     .replace(/`([^`]+)`/g, '<code style="background:#ede9fe;color:#6d28d9;border-radius:3px;padding:1px 4px;font-size:0.8em">$1</code>');
@@ -267,7 +271,7 @@ export default function AIChatBotWidget() {
   const messagesEndRef = useRef(null);
 
   const userEmail = currentUser?.email || null;
-  const userName  = currentUser?.name  || currentUser?.email?.split('@')[0] || 'Admin';
+  const userName  = currentUser?.name  || currentUser?.email?.split('@')[0] || 'there';
 
   const QUICK_PROMPTS = [
     { id: 'revenue', label: "This month's revenue",  emoji: '📈', icon: TrendingUp },
@@ -332,6 +336,13 @@ export default function AIChatBotWidget() {
     setMessages([]);
     setError(null);
   };
+
+  if (
+    process.env.NODE_ENV === 'production' &&
+    (!process.env.REACT_APP_PROXY_URL || !process.env.REACT_APP_MCP_SERVER_URL)
+  ) {
+    return null;
+  }
 
   return (
     <div style={{ position: 'fixed', bottom: 24, right: 24, zIndex: 999999, fontFamily: 'var(--font-main, sans-serif)' }}>

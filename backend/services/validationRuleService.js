@@ -1,4 +1,6 @@
 const supabase = require('../config/supabase');
+const { supabaseAdmin } = require('../config/supabase');
+const dbClient = supabaseAdmin || supabase;
 const crypto = require('crypto');
 
 /**
@@ -230,7 +232,7 @@ function evaluateRule(rule, recordData) {
 async function fetchResolvedRules(organizationId, { objectName, activeOnly = false } = {}) {
   // Build the system-rule query (organization_id IS NULL)
   // Do NOT filter by is_active in SQL — inactive org overrides must be merged first
-  let systemQuery = supabase
+  let systemQuery = dbClient
     .from('validation_rules')
     .select('*')
     .is('organization_id', null);
@@ -260,7 +262,7 @@ async function fetchResolvedRules(organizationId, { objectName, activeOnly = fal
 
   // Build the org-specific query (scoped strictly to this organization)
   // Do NOT filter by is_active in SQL — allows deactivated overrides (is_active = false) to be fetched
-  let orgQuery = supabase
+  let orgQuery = dbClient
     .from('validation_rules')
     .select('*')
     .eq('organization_id', organizationId);
@@ -453,7 +455,7 @@ const validationRuleService = {
         });
       } else {
         // No org context — evaluate system rules only (safe fallback)
-        const { data, error } = await supabase
+        const { data, error } = await dbClient
           .from('validation_rules')
           .select('*')
           .eq('object_name', objectName)
@@ -500,7 +502,7 @@ const validationRuleService = {
       }
 
       // No org context — return system rules only, newest first
-      let query = supabase
+      let query = dbClient
         .from('validation_rules')
         .select('*')
         .is('organization_id', null)
@@ -525,7 +527,7 @@ const validationRuleService = {
    * Fetch single rule by ID.
    */
   getRuleById: async (id, organizationId) => {
-    let query = supabase
+    let query = dbClient
       .from('validation_rules')
       .select('*')
       .eq('id', id);
@@ -564,7 +566,7 @@ const validationRuleService = {
       created_by: userId || null,
     };
 
-    const { data: inserted, error } = await supabase
+    const { data: inserted, error } = await dbClient
       .from('validation_rules')
       .insert(payload)
       .select()
@@ -599,7 +601,7 @@ const validationRuleService = {
 
     delete updatePayload.rule_key;
 
-    const { data: updated, error } = await supabase
+    const { data: updated, error } = await dbClient
       .from('validation_rules')
       .update(updatePayload)
       .eq('id', id)
@@ -622,7 +624,7 @@ const validationRuleService = {
       throw { statusCode: 400, message: 'Organization ID is required to toggle validation rules.' };
     }
 
-    const { data: updated, error } = await supabase
+    const { data: updated, error } = await dbClient
       .from('validation_rules')
       .update({ is_active, updated_at: new Date().toISOString() })
       .eq('id', id)
@@ -645,7 +647,7 @@ const validationRuleService = {
       throw { statusCode: 400, message: 'Organization ID is required to delete validation rules.' };
     }
 
-    const { error } = await supabase
+    const { error } = await dbClient
       .from('validation_rules')
       .delete()
       .eq('id', id)
@@ -667,7 +669,7 @@ const validationRuleService = {
   ensureSystemRules: async () => {
     await Promise.all(
       SYSTEM_VALIDATION_RULES.map(async (sysRule) => {
-        const { data: existing, error: checkError } = await supabase
+        const { data: existing, error: checkError } = await dbClient
           .from('validation_rules')
           .select('id')
           .eq('rule_key', sysRule.rule_key)
@@ -690,7 +692,7 @@ const validationRuleService = {
             condition_groups: sysRule.condition_groups,
           };
 
-          const { error: insertError } = await supabase
+          const { error: insertError } = await dbClient
             .from('validation_rules')
             .insert(payload);
 

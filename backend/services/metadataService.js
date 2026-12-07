@@ -321,7 +321,7 @@ const metadataService = {
       objDef = await metadataService.getObjectTypeByApiName(objectType, organizationId);
     }
 
-    let selectQuery = supabase.from('field_definitions').select('*');
+    let selectQuery = dbClient.from('field_definitions').select('*');
     if (isUuid(fieldId)) {
       selectQuery = selectQuery.eq('id', fieldId);
     } else {
@@ -399,7 +399,7 @@ const metadataService = {
     const keySingular = canonicalKey;
 
 
-    let query = supabase.from('object_type_definitions').select('id, organization_id, api_name, display_name, description, is_system, created_at, updated_at');
+    let query = dbClient.from('object_type_definitions').select('id, organization_id, api_name, display_name, description, is_system, created_at, updated_at');
 
     const targetApiNames = [lowerKey, keyPlural, keySingular];
 
@@ -430,7 +430,7 @@ const metadataService = {
 
     // Fallback: search system object definitions only if tenant-specific not found
     if (organizationId && !isUuid(objectKey)) {
-      const { data: fallbackDefs } = await supabase
+      const { data: fallbackDefs } = await dbClient
         .from('object_type_definitions')
         .select('id, organization_id, api_name, display_name, description, is_system, created_at, updated_at')
         .in('api_name', targetApiNames)
@@ -450,7 +450,7 @@ const metadataService = {
    * Fetch all object type definitions for tenant directly from database.
    */
   getObjectDefinitions: async (organizationId) => {
-    let query = supabase.from('object_type_definitions').select('id, organization_id, api_name, display_name, description, is_system, created_at, updated_at');
+    let query = dbClient.from('object_type_definitions').select('id, organization_id, api_name, display_name, description, is_system, created_at, updated_at');
     if (isUuid(organizationId)) {
       query = query.or(`organization_id.eq.${organizationId},organization_id.is.null`);
     }
@@ -483,7 +483,7 @@ const metadataService = {
     const apiName = isStandard ? cleanBase : (cleanBase.endsWith('__c') ? cleanBase : `${cleanBase}__c`);
 
     // Check if an object type with the same api_name already exists in this organization (or standard/global object)
-    let checkQuery = supabase
+    let checkQuery = dbClient
       .from('object_type_definitions')
       .select('id, api_name')
       .eq('api_name', apiName);
@@ -515,7 +515,7 @@ const metadataService = {
     };
 
 
-    const { data: inserted, error } = await supabase
+    const { data: inserted, error } = await dbClient
       .from('object_type_definitions')
       .insert(payload)
       .select()
@@ -531,9 +531,15 @@ const metadataService = {
     }
 
 
-    // Automatically populate object_permissions for all system/organization roles
+      // Automatically populate object_permissions for organization and system roles
     try {
-      const { data: allRoles } = await supabase.from('roles').select('id, role_name, name');
+      let rolesQuery = dbClient.from('roles').select('id, role_name, name');
+      if (isUuid(organizationId)) {
+        rolesQuery = rolesQuery.or(`organization_id.eq.${organizationId},organization_id.is.null`);
+      } else {
+        rolesQuery = rolesQuery.is('organization_id', null);
+      }
+      const { data: allRoles } = await rolesQuery;
       if (allRoles && allRoles.length > 0) {
         const opRows = allRoles.map((r) => {
           const roleName = (r.role_name || r.name || '').toLowerCase();
@@ -552,7 +558,7 @@ const metadataService = {
           };
         });
 
-        const { error: opErr } = await supabase
+        const { error: opErr } = await dbClient
           .from('object_permissions')
           .upsert(opRows, { onConflict: 'role_id,object_type_id' });
 
@@ -570,7 +576,7 @@ const metadataService = {
     try {
       const recordNameLabel = objectData.record_name_label || `${rawLabel} Name`;
       const recordNameType = objectData.record_name_type || 'text';
-      await supabase.from('field_definitions').insert([
+      await dbClient.from('field_definitions').insert([
         {
           object_type_id: inserted.id,
           organization_id: inserted.organization_id || (isUuid(organizationId) ? organizationId : null),
@@ -612,7 +618,7 @@ const metadataService = {
 
     let businessFields = [];
     if (objDef.id) {
-      let fQuery = supabase
+      let fQuery = dbClient
         .from('field_definitions')
         .select('id, organization_id, object_type_id, api_name, display_name, field_type, required, display_order, is_system, picklist_values, is_unique, searchable, readonly, hidden, is_active, lookup_target_object_type_id, help_text, placeholder, default_value')
         .eq('object_type_id', objDef.id)
@@ -897,18 +903,38 @@ const metadataService = {
       return cached.data;
     }
 
-    // Parallel fetch: user role resolution (if missing) + object definitions (if not pre-fetched)
-    const userRoleQuery = (!roleId && user?.id && isUuid(user.id))
-      ? supabase.from('users').select('role_id').eq('id', user.id).maybeSingle()
-      : Promise.resolve({ data: null });
+    // Parallel fetch: user role resolution from DB + object definitions (if not pre-fetched)
+    const isUuidUser = Boolean(user?.id && isUuid(user.id));
+    const userRoleQuery = isUuidUser
+      ? dbClient.from('users').select('role_id, status, roles(role_name)').eq('id', user.id).maybeSingle()
+      : Promise.resolve({ data: null, error: null });
 
     const objDefsQuery = preFetchedObjectDefs
       ? Promise.resolve(preFetchedObjectDefs)
       : metadataService.getObjectDefinitions(user?.organization_id);
 
     const [dbUserRes, objectDefs] = await Promise.all([userRoleQuery, objDefsQuery]);
-    if (!roleId && dbUserRes?.data?.role_id) {
-      roleId = dbUserRes.data.role_id;
+    const dbUser = dbUserRes?.data || null;
+    const dbError = dbUserRes?.error || null;
+
+    let resolvedRoleName = 'User';
+    let isDenied = false;
+
+    if (isUuidUser) {
+      if (dbError || !dbUser || (dbUser.status && dbUser.status !== 'active')) {
+        // Fail closed: deleted user, inactive user, or DB error must never inherit JWT role
+        roleId = null;
+        resolvedRoleName = 'User';
+        isDenied = true;
+      } else {
+        roleId = preFetchedRoleId || dbUser.role_id || null;
+        resolvedRoleName = dbUser.roles?.role_name || 'User';
+      }
+    } else {
+      // Non-UUID / anonymous identities receive no implicit privileges
+      roleId = null;
+      resolvedRoleName = 'User';
+      isDenied = true;
     }
 
     // Fetch database permission records for this role (Object + Field permissions) concurrently
@@ -916,8 +942,8 @@ const metadataService = {
     let fieldPermRecords = [];
     if (roleId && isUuid(roleId)) {
       const [{ data: opData, error: pErr }, { data: fpData }] = await Promise.all([
-        supabase.from('object_permissions').select('*').eq('role_id', roleId),
-        supabase.from('field_permissions').select('*').eq('role_id', roleId),
+        dbClient.from('object_permissions').select('*').eq('role_id', roleId),
+        dbClient.from('field_permissions').select('*').eq('role_id', roleId),
       ]);
       if (pErr) console.error(`[Permissions] ❌ Error querying object_permissions table:`, pErr.message);
       if (opData) permRecords = opData;
@@ -937,9 +963,10 @@ const metadataService = {
     });
 
     const permissions = {
-      role: user?.role || 'User',
+      role: resolvedRoleName,
       role_id: roleId || null,
       fieldPermissions: fieldPermissionsMap,
+      __denied: isDenied,
     };
 
     for (const obj of (objectDefs || [])) {
@@ -953,10 +980,20 @@ const metadataService = {
       const keySingular = canonicalKey;
       const keyPlural = canonicalKey.endsWith('y') ? `${canonicalKey.slice(0, -1)}ies` : (canonicalKey.endsWith('s') ? canonicalKey : `${canonicalKey}s`);
 
-      const isSystemAdmin = (user?.role || '').toLowerCase().includes('admin') || !roleId;
+      const isSystemAdmin = !isDenied && resolvedRoleName.toLowerCase().includes('admin');
 
       let objPerm;
-      if (dbPerm) {
+      if (isDenied) {
+        objPerm = {
+          canCreate: false,
+          canRead: false,
+          canUpdate: false,
+          canEdit: false,
+          canDelete: false,
+          viewAll: false,
+          modifyAll: false,
+        };
+      } else if (dbPerm) {
         objPerm = {
           canCreate: Boolean(dbPerm.can_create),
           canRead: Boolean(dbPerm.can_read),
@@ -978,7 +1015,7 @@ const metadataService = {
         };
 
         // Fallback baseline constraints ONLY applied when no explicit dbPerm record exists
-        const lowerRole = (user?.role || '').toLowerCase();
+        const lowerRole = String(resolvedRoleName || '').toLowerCase();
         if (lowerRole.includes('read only')) {
           objPerm.canCreate = false;
           objPerm.canUpdate = false;
@@ -1012,7 +1049,7 @@ const metadataService = {
     }
 
     try {
-      const dashboardScope = await metadataService.resolveDashboardScope(user, roleId, user?.role, permRecords);
+      const dashboardScope = await metadataService.resolveDashboardScope(user, roleId, resolvedRoleName, permRecords);
       permissions.dashboardScope = dashboardScope;
     } catch (dsErr) {
       console.warn('[Permissions] Error resolving dashboardScope:', dsErr.message);
@@ -1028,27 +1065,32 @@ const metadataService = {
    * Leverages existing dynamic role hierarchy (roleService.getRolesByOrganization) and object permissions.
    */
   resolveDashboardScope: async (user, preFetchedRoleId = null, preFetchedRoleName = null, preFetchedOpRows = null) => {
-    if (!user) {
+    if (!user || !user.id || !isUuid(user.id)) {
       return { canViewGroup: false, groupHelperText: null };
     }
 
     const roleService = require('./roleService');
-    const orgId = user.organization_id || '40f7407a-a751-4090-9012-f383b1e68de5';
+    if (!user.organization_id) {
+      return { canViewGroup: false, groupHelperText: null };
+    }
+    const orgId = user.organization_id;
 
-    let roleId = preFetchedRoleId || user.role_id;
-    let roleName = preFetchedRoleName || user.role || user.role_name || '';
+    let roleId = preFetchedRoleId || null;
+    let roleName = preFetchedRoleName || '';
 
-    if ((!roleId || !roleName) && user.id && isUuid(user.id)) {
-      const { data: dbUser } = await supabase
+    if (!preFetchedRoleId && !preFetchedRoleName) {
+      const { data: dbUser, error: dbErr } = await dbClient
         .from('users')
-        .select('role_id, roles(id, role_name)')
+        .select('role_id, status, roles(id, role_name)')
         .eq('id', user.id)
         .maybeSingle();
 
-      if (dbUser) {
-        if (!roleId && dbUser.role_id) roleId = dbUser.role_id;
-        if (!roleName && dbUser.roles?.role_name) roleName = dbUser.roles.role_name;
+      if (dbErr || !dbUser || (dbUser.status && dbUser.status !== 'active')) {
+        return { canViewGroup: false, groupHelperText: null };
       }
+
+      roleId = dbUser.role_id || null;
+      roleName = dbUser.roles?.role_name || 'User';
     }
 
     const rolesList = await roleService.getRolesByOrganization(orgId).catch(() => []);
@@ -1062,8 +1104,8 @@ const metadataService = {
       userRoleIndex = rolesList.findIndex((r) => String(r.role_name || r.name || '').toLowerCase() === rNameLower);
     }
 
-    // Default fallback: if userRoleIndex is -1 and user has no explicit role assigned or is System Admin, default to top rank 0 (Administrator)
-    if (userRoleIndex === -1 && (!roleId || rNameLower.includes('admin') || !rNameLower)) {
+    // Only default to top rank 0 when the user's resolved role explicitly indicates Administrator
+    if (userRoleIndex === -1 && rNameLower.includes('admin')) {
       userRoleIndex = 0;
     }
 
@@ -1079,7 +1121,7 @@ const metadataService = {
           isViewAll = true;
         }
       } else if (roleId && isUuid(roleId)) {
-        const { data: opRows } = await supabase
+        const { data: opRows } = await dbClient
           .from('object_permissions')
           .select('view_all')
           .eq('role_id', roleId);
@@ -1143,10 +1185,11 @@ const metadataService = {
       const subordinateRoleIds = (scopeInfo.subordinateRoles || []).map((r) => r.id).filter(Boolean);
 
       let subUserIds = [];
-      if (subordinateRoleIds.length > 0) {
-        const { data: subUsers } = await supabase
+      if (subordinateRoleIds.length > 0 && user?.organization_id) {
+        const { data: subUsers } = await dbClient
           .from('users')
           .select('id')
+          .eq('organization_id', user.organization_id)
           .in('role_id', subordinateRoleIds);
         if (subUsers && subUsers.length > 0) {
           subUserIds = subUsers.map((u) => u.id);
@@ -1165,22 +1208,26 @@ const metadataService = {
    * Resolves exact role from DB table users & roles.
    */
   checkAdminPermission: async (user) => {
-    if (!user || !user.id) {
+    if (!user || !user.id || !isUuid(user.id)) {
       throw { statusCode: 403, message: 'Please check with your administrator. You do not have administrative permissions.' };
     }
 
-    let roleName = String(user.role || '').toLowerCase();
-    if (!roleName && user.id && isUuid(user.id)) {
-      const { data: dbUser } = await supabase
-        .from('users')
-        .select('role_id, roles(role_name)')
-        .eq('id', user.id)
-        .maybeSingle();
-      if (dbUser?.roles?.role_name) {
-        roleName = String(dbUser.roles.role_name).toLowerCase();
-      }
+    const { data: dbUser, error: dbErr } = await dbClient
+      .from('users')
+      .select('role_id, status, roles(role_name)')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (dbErr || !dbUser) {
+      console.log(`[Authorization] ⛔ DENIED Admin operation (DB user missing or lookup failed) for user ${user.id}`);
+      throw { statusCode: 403, message: 'Please check with your administrator. You do not have administrative permissions.' };
     }
 
+    if (dbUser.status && dbUser.status !== 'active') {
+      throw { statusCode: 403, message: 'Please check with your administrator. Your account is not active.' };
+    }
+
+    const roleName = String(dbUser.roles?.role_name || '').toLowerCase();
     if (!roleName.includes('admin')) {
       console.log(`[Authorization] ⛔ DENIED Admin operation for user ${user.id} (${user.email})`);
       throw { statusCode: 403, message: 'Please check with your administrator. You do not have administrative permissions.' };
@@ -1212,6 +1259,10 @@ const metadataService = {
     const perms = permsOverride || (await metadataService.getPermissions(user));
     if (!perms) return;
 
+    if (perms.__denied) {
+      throw { statusCode: 403, message: `You don't have permission to perform this action.` };
+    }
+
     const key = String(objectType).toLowerCase();
     const keySingular = key.endsWith('s') ? key.slice(0, -1) : key;
     const keyPlural = key.endsWith('s') ? key : `${key}s`;
@@ -1231,34 +1282,21 @@ const metadataService = {
       }
     }
 
-    // Fallback permission resolution when object permission row is not explicitly in DB
+    // Fallback permission resolution when object permission row is not explicitly in DB:
+    // Fail closed for non-admin users on unknown/unregistered object types.
     if (!objPerm) {
-      const uRole = String(user?.role || '').toLowerCase();
-      const isAdmin = uRole.includes('admin');
-      const isCrmManager = uRole === 'crm manager';
-      const isReadOnly = uRole.includes('read only') || uRole.includes('viewer');
-
-      if (isReadOnly) {
-        objPerm = {
-          canCreate: false,
-          canRead: true,
-          canUpdate: false,
-          canEdit: false,
-          canDelete: false,
-          viewAll: false,
-          modifyAll: false,
-        };
-      } else {
-        objPerm = {
-          canCreate: true,
-          canRead: true,
-          canUpdate: true,
-          canEdit: true,
-          canDelete: isAdmin || isCrmManager,
-          viewAll: isAdmin || isCrmManager,
-          modifyAll: isAdmin,
-        };
-      }
+      const uRole = String(perms.role || 'User').toLowerCase();
+      const hasAssignedRole = Boolean(perms.role_id);
+      const isAdmin = hasAssignedRole && uRole.includes('admin');
+      objPerm = {
+        canCreate: isAdmin,
+        canRead: isAdmin,
+        canUpdate: isAdmin,
+        canEdit: isAdmin,
+        canDelete: isAdmin,
+        viewAll: isAdmin,
+        modifyAll: isAdmin,
+      };
     }
 
     // 1. Check Object-Level CRUD Permission
@@ -1294,14 +1332,14 @@ const metadataService = {
         }
       }
 
-      // Check Update/Edit Scope when Modify All is false (and View All is false)
-      if ((targetAction === 'update' || targetAction === 'edit') && objPerm.viewAll === false && objPerm.modifyAll === false && !isOwner && !isUnassignedLead) {
+      // Check Update/Edit Scope when Modify All is false (viewAll never grants modify)
+      if ((targetAction === 'update' || targetAction === 'edit') && objPerm.modifyAll !== true && !isOwner && !isUnassignedLead) {
         console.log(`[Authorization] ⛔ DENIED out-of-scope ${action} on ${objectType}/${record.id} for user ${user?.id}`);
         throw { statusCode: 403, message: "You don't have permission to modify this record." };
       }
 
-      // Check Delete Scope when Modify All is false and View All is false (unassigned Lead exception does NOT apply to delete)
-      if (targetAction === 'delete' && objPerm.viewAll === false && objPerm.modifyAll === false && !isOwner) {
+      // Check Delete Scope when Modify All is false (viewAll never grants delete; unassigned Lead exception does NOT apply to delete)
+      if (targetAction === 'delete' && objPerm.modifyAll !== true && !isOwner) {
         console.log(`[Authorization] ⛔ DENIED out-of-scope delete on ${objectType}/${record.id} for user ${user?.id}`);
         throw { statusCode: 403, message: "You don't have permission to delete this record." };
       }
@@ -1371,7 +1409,7 @@ const metadataService = {
     // Prepare Organization Query Promise
     let orgQueryPromise = Promise.resolve({ data: null });
     if (user && isUuid(user.organization_id)) {
-      orgQueryPromise = supabase
+      orgQueryPromise = dbClient
         .from('organization')
         .select('id, organization_name, organization_code, subscription_plan, status')
         .eq('id', user.organization_id)
@@ -1380,7 +1418,7 @@ const metadataService = {
 
 
     // Prepare Relational Metadata Query Promise (object_type_definitions + field_definitions)
-    let metaQuery = supabase
+    let metaQuery = dbClient
       .from('object_type_definitions')
       .select('id, organization_id, api_name, display_name, description, is_system, created_at, updated_at, field_definitions!object_type_id(id, organization_id, object_type_id, api_name, display_name, field_type, required, display_order, is_system, picklist_values, is_unique, searchable, readonly, hidden, is_active, lookup_target_object_type_id, help_text, placeholder, default_value)');
 
@@ -1394,7 +1432,7 @@ const metadataService = {
     let userQueryPromise = Promise.resolve({ data: null });
     let tUserStart = Date.now();
     if (user && isUuid(user.id)) {
-      userQueryPromise = supabase
+      userQueryPromise = dbClient
         .from('users')
         .select('id, first_name, last_name, email, role_id, status')
         .eq('id', user.id)
@@ -1425,7 +1463,7 @@ const metadataService = {
     let tRoleResolve = 0;
     if (!roleId && user?.id && isUuid(user.id)) {
       const tRoleStart = Date.now();
-      const { data: dbUser } = await supabase
+      const { data: dbUser } = await dbClient
         .from('users')
         .select('role_id')
         .eq('id', user.id)
@@ -1448,8 +1486,8 @@ const metadataService = {
     if (roleId && isUuid(roleId)) {
       const tOpFpStart = Date.now();
       const [{ data: opData }, { data: fpData }] = await Promise.all([
-        supabase.from('object_permissions').select('*').eq('role_id', roleId),
-        supabase.from('field_permissions').select('*').eq('role_id', roleId),
+        dbClient.from('object_permissions').select('*').eq('role_id', roleId),
+        dbClient.from('field_permissions').select('*').eq('role_id', roleId),
       ]);
       const opFpTime = Date.now() - tOpFpStart;
       opDuration = Math.round(opFpTime / 2);
@@ -1500,7 +1538,7 @@ const metadataService = {
         };
       } else {
         const uRole = String(user?.role || '').toLowerCase();
-        const isAdmin = uRole.includes('admin') || !roleId;
+        const isAdmin = Boolean(roleId) && uRole.includes('admin');
         const isCrmManager = uRole === 'crm manager';
         const isClone = uRole.includes('clone');
         const isReadOnly = uRole.includes('read only') || uRole.includes('viewer');
@@ -1522,11 +1560,11 @@ const metadataService = {
     }
 
     try {
-      const dashboardScope = await metadataService.resolveDashboardScope(user, roleId, user?.role, permRecords);
+      const dashboardScope = await metadataService.resolveDashboardScope(user, roleId, permissions.role, permRecords);
       permissions.dashboardScope = dashboardScope;
     } catch (dsErr) {
       console.warn('[PlatformMetadata] Error resolving dashboardScope:', dsErr.message);
-      permissions.dashboardScope = { canViewGroup: true, groupHelperText: 'Showing organization records' };
+      permissions.dashboardScope = { canViewGroup: false, groupHelperText: null };
     }
 
     // Build permission-aware navigation reusing resolved permissions
@@ -1930,7 +1968,7 @@ const metadataService = {
     };
 
 
-    const { data: inserted, error } = await supabase
+    const { data: inserted, error } = await dbClient
       .from('field_definitions')
       .insert(payload)
       .select()
@@ -1950,7 +1988,7 @@ const metadataService = {
     let roleProfiles = securityProfiles;
 
     if (!Array.isArray(roleProfiles) || roleProfiles.length === 0) {
-      const { data: allRoles } = await supabase.from('roles').select('id, role_name, name');
+      const { data: allRoles } = await dbClient.from('roles').select('id, role_name, name');
       if (allRoles && allRoles.length > 0) {
         roleProfiles = allRoles.map(r => ({ id: r.id, visible: true, readOnly: false }));
       }
@@ -1969,13 +2007,13 @@ const metadataService = {
         }));
 
       if (fpRows.length > 0) {
-        const { error: fpErr } = await supabase
+        const { error: fpErr } = await dbClient
           .from('field_permissions')
           .insert(fpRows);
 
         if (fpErr) {
           console.warn('⚠️ Standard insert failed, attempting upsert:', fpErr.message);
-          const { error: fpErr2 } = await supabase
+          const { error: fpErr2 } = await dbClient
             .from('field_permissions')
             .upsert(fpRows, { onConflict: 'role_id,field_definition_id' });
           if (fpErr2) {
@@ -2022,11 +2060,12 @@ const metadataService = {
     if (!fieldId) {
       throw { statusCode: 400, message: 'Field ID or name is required for updating.' };
     }
+    if (!organizationId || !isUuid(organizationId)) {
+      throw { statusCode: 403, message: 'Forbidden: Valid organization context is required.' };
+    }
 
     const cleanId = String(fieldId || '').toLowerCase();
     const systemFieldNames = ['id', 'name', 'status', 'created_at', 'created_by', 'updated_at', 'updated_by', 'deleted_at', 'deleted_by', 'is_deleted', 'organization_id', 'owner_id'];
-    const uRole = String(user?.role || user?.role_name || '').toLowerCase();
-    const isSuperAdmin = uRole === 'super admin' || user?.is_super_admin === true;
 
     // 2. Resolve object definition if objectType provided
     let objDef = null;
@@ -2034,8 +2073,11 @@ const metadataService = {
       objDef = await metadataService.getObjectTypeByApiName(objectType, organizationId);
     }
 
-    // 3. Fetch current field definition
-    let selectQuery = supabase.from('field_definitions').select('*');
+    // 3. Fetch current field definition strictly scoped to organizationId or global system fields
+    let selectQuery = dbClient
+      .from('field_definitions')
+      .select('*')
+      .or(`organization_id.eq.${organizationId},and(organization_id.is.null,is_system.eq.true)`);
     if (isUuid(fieldId)) {
       selectQuery = selectQuery.eq('id', fieldId);
     } else {
@@ -2052,7 +2094,7 @@ const metadataService = {
     }
 
     let fieldDef = fieldRows && fieldRows.length > 0 ? fieldRows[0] : null;
-    if (fieldRows && fieldRows.length > 1 && organizationId) {
+    if (fieldRows && fieldRows.length > 1) {
       const orgMatch = fieldRows.find(f => f.organization_id === organizationId);
       if (orgMatch) fieldDef = orgMatch;
     }
@@ -2086,7 +2128,6 @@ const metadataService = {
     const cleanApi = String(fieldDef.api_name || '').toLowerCase();
     const isSystemField = Boolean(
       fieldDef.is_system ||
-      !fieldDef.organization_id ||
       systemFieldNames.includes(cleanApi) ||
       systemFieldNames.includes(cleanId)
     );
@@ -2095,9 +2136,11 @@ const metadataService = {
     // BRANCH A: SYSTEM FIELD OVERRIDE (Organization-Specific Customization)
     // =========================================================================
     if (isSystemField) {
-      // 1. RBAC Check: Ensure user is authorized Admin / CRM Manager
-      await metadataService.checkPermission(user, 'object_field', 'update');
-      const isAuthorized = uRole.includes('admin') || uRole.includes('manager') || isSuperAdmin;
+      // 1. RBAC Check using DB-resolved permissions (never raw JWT role)
+      const perms = await metadataService.getPermissions(user);
+      await metadataService.checkPermission(user, 'object_field', 'update', null, perms);
+      const resolvedRole = String(perms?.role || '').toLowerCase();
+      const isAuthorized = resolvedRole.includes('admin') || resolvedRole.includes('manager');
       if (!isAuthorized) {
         throw { statusCode: 403, message: 'Forbidden: Insufficient permissions to customize system fields.' };
       }
@@ -2170,7 +2213,7 @@ const metadataService = {
         // Safeguard: Check if removed options are in use by records in this tenant
         if (removedOptions.length > 0 && fieldDef.object_type_id && organizationId) {
           for (const removedVal of removedOptions) {
-            const { count, error } = await supabase
+            const { count, error } = await dbClient
               .from('universal_table')
               .select('id', { count: 'exact', head: true })
               .eq('object_type_id', fieldDef.object_type_id)
@@ -2191,7 +2234,7 @@ const metadataService = {
         if (renameMap && Object.keys(renameMap).length > 0 && fieldDef.object_type_id && organizationId) {
           for (const [oldVal, newVal] of Object.entries(renameMap)) {
             if (oldVal !== newVal && newVal) {
-              const { data: rowsToMigrate } = await supabase
+              const { data: rowsToMigrate } = await dbClient
                 .from('universal_table')
                 .select('id, data')
                 .eq('object_type_id', fieldDef.object_type_id)
@@ -2202,7 +2245,7 @@ const metadataService = {
               if (rowsToMigrate && rowsToMigrate.length > 0) {
                 for (const r of rowsToMigrate) {
                   const updatedData = { ...r.data, [fieldDef.api_name]: newVal };
-                  await supabase
+                  await dbClient
                     .from('universal_table')
                     .update({ data: updatedData, updated_at: new Date().toISOString() })
                     .eq('id', r.id);
@@ -2254,8 +2297,8 @@ const metadataService = {
     // BRANCH B: CUSTOM FIELD UPDATE (Existing Logic)
     // =========================================================================
 
-    // Tenant boundary check
-    if (organizationId && fieldDef.organization_id && fieldDef.organization_id !== organizationId && !isSuperAdmin) {
+    // Tenant boundary check: custom fields must strictly belong to the authorized organization
+    if (!fieldDef.organization_id || fieldDef.organization_id !== organizationId) {
       throw { statusCode: 403, message: 'Unauthorized to modify field for another organization.' };
     }
 
@@ -2314,7 +2357,7 @@ const metadataService = {
       if (newUnique && !fieldDef.is_unique) {
         // If enabling uniqueness, verify whether existing records already have duplicates
         if (fieldDef.object_type_id) {
-          const { data: existingRows } = await supabase
+          const { data: existingRows } = await dbClient
             .from('universal_table')
             .select('data')
             .eq('object_type_id', fieldDef.object_type_id)
@@ -2383,7 +2426,7 @@ const metadataService = {
       if (removedOptions.length > 0 && fieldDef.object_type_id) {
         const tenantId = organizationId || fieldDef.organization_id;
         for (const removedVal of removedOptions) {
-          let countQuery = supabase
+          let countQuery = dbClient
             .from('universal_table')
             .select('id', { count: 'exact', head: true })
             .eq('object_type_id', fieldDef.object_type_id)
@@ -2409,11 +2452,12 @@ const metadataService = {
 
     updates.updated_at = new Date().toISOString();
 
-    // 5. Update field_definitions record in database (preserving ID, api_name, relationships)
-    const { data: updatedRows, error: updateError } = await supabase
+    // 5. Update field_definitions record in database scoped strictly by organization_id
+    const { data: updatedRows, error: updateError } = await dbClient
       .from('field_definitions')
       .update(updates)
       .eq('id', fieldDef.id)
+      .eq('organization_id', organizationId)
       .select();
 
     if (updateError) {
@@ -2438,7 +2482,7 @@ const metadataService = {
         }));
 
       if (fpRows.length > 0) {
-        const { error: fpErr } = await supabase
+        const { error: fpErr } = await dbClient
           .from('field_permissions')
           .upsert(fpRows, { onConflict: 'role_id,field_definition_id' });
         if (fpErr) {
@@ -2474,44 +2518,64 @@ const metadataService = {
    * Invalidates Redis metadata cache upon field deletion.
    */
   deleteField: async (objectType, fieldId, organizationId) => {
-    if (!fieldId) throw new Error('Field ID or name is required for deletion.');
+    if (!fieldId) {
+      throw { statusCode: 400, message: 'Field ID or name is required for deletion.' };
+    }
+    if (!organizationId || !isUuid(organizationId)) {
+      throw { statusCode: 403, message: 'Forbidden: Valid organization context is required.' };
+    }
 
-    let selectQuery = supabase.from('field_definitions').select('*');
+    let selectQuery = dbClient
+      .from('field_definitions')
+      .select('*')
+      .or(`organization_id.eq.${organizationId},and(organization_id.is.null,is_system.eq.true)`);
     if (isUuid(fieldId)) {
       selectQuery = selectQuery.eq('id', fieldId);
     } else {
       selectQuery = selectQuery.eq('api_name', fieldId);
     }
 
-    const { data: fieldRows } = await selectQuery;
-    const fieldDef = fieldRows && fieldRows.length > 0 ? fieldRows[0] : null;
+    const { data: fieldRows, error: findError } = await selectQuery;
+    if (findError) {
+      throw { statusCode: 500, message: findError.message || 'Error locating field.' };
+    }
+
+    let fieldDef = fieldRows && fieldRows.length > 0 ? fieldRows[0] : null;
+    if (fieldRows && fieldRows.length > 1) {
+      const orgMatch = fieldRows.find(f => f.organization_id === organizationId);
+      if (orgMatch) fieldDef = orgMatch;
+    }
 
     if (!fieldDef) {
-      throw new Error(`Field '${fieldId}' not found.`);
+      throw { statusCode: 404, message: `Field '${fieldId}' not found.` };
     }
 
     const systemFieldNames = ['id', 'name', 'status', 'created_at', 'created_by', 'updated_at', 'updated_by', 'deleted_at', 'deleted_by', 'is_deleted', 'organization_id', 'owner_id'];
     const cleanApi = String(fieldDef.api_name || '').toLowerCase();
     if (fieldDef.is_system || systemFieldNames.includes(cleanApi)) {
-      throw new Error('System fields cannot be deleted.');
+      throw { statusCode: 400, message: 'System fields cannot be deleted.' };
     }
 
-    if (organizationId && fieldDef.organization_id && fieldDef.organization_id !== organizationId) {
-      throw new Error('Unauthorized to delete field for another organization.');
+    if (!fieldDef.organization_id || fieldDef.organization_id !== organizationId) {
+      throw { statusCode: 403, message: 'Unauthorized to delete field for another organization.' };
     }
 
     // Clean up associated field_permissions by field_definition_id and field_id
-    await supabase.from('field_permissions').delete().eq('field_definition_id', fieldDef.id);
-    await supabase.from('field_permissions').delete().eq('field_id', fieldDef.id);
+    await dbClient.from('field_permissions').delete().eq('field_definition_id', fieldDef.id);
+    await dbClient.from('field_permissions').delete().eq('field_id', fieldDef.id);
 
-    const { error } = await supabase.from('field_definitions').delete().eq('id', fieldDef.id);
+    const { error } = await dbClient
+      .from('field_definitions')
+      .delete()
+      .eq('id', fieldDef.id)
+      .eq('organization_id', organizationId);
 
     if (error) {
       console.error('Supabase field delete error:', error);
-      throw new Error(error.message || 'Database delete failed for field.');
+      throw { statusCode: 500, message: error.message || 'Database delete failed for field.' };
     }
 
-    await invalidateMetadataCache(organizationId || fieldDef.organization_id);
+    await invalidateMetadataCache(organizationId);
 
     return { success: true };
   },
@@ -2541,28 +2605,28 @@ const metadataService = {
     const objId = objDef.id;
 
     // 1. Delete records in universal_table associated with this object_type_id
-    await supabase.from('universal_table').delete().eq('object_type_id', objId);
+    await dbClient.from('universal_table').delete().eq('object_type_id', objId);
 
     // 2. Fetch field definitions to clean up field permissions
-    const { data: fieldRows } = await supabase.from('field_definitions').select('id').eq('object_type_id', objId);
+    const { data: fieldRows } = await dbClient.from('field_definitions').select('id').eq('object_type_id', objId);
     if (fieldRows && fieldRows.length > 0) {
       const fieldIds = fieldRows.map((f) => f.id);
-      await supabase.from('field_permissions').delete().in('field_id', fieldIds);
+      await dbClient.from('field_permissions').delete().in('field_id', fieldIds);
     }
 
     // 3. Delete field definitions
-    await supabase.from('field_definitions').delete().eq('object_type_id', objId);
+    await dbClient.from('field_definitions').delete().eq('object_type_id', objId);
 
     // 4. Delete object permissions
-    await supabase.from('object_permissions').delete().eq('object_type_id', objId);
+    await dbClient.from('object_permissions').delete().eq('object_type_id', objId);
 
     // 5. Delete validation rules matching object_name
     if (organizationId) {
-      await supabase.from('validation_rules').delete().eq('object_name', objDef.api_name).eq('organization_id', organizationId);
+      await dbClient.from('validation_rules').delete().eq('object_name', objDef.api_name).eq('organization_id', organizationId);
     }
 
     // 6. Delete object type definition row
-    const { error } = await supabase.from('object_type_definitions').delete().eq('id', objId);
+    const { error } = await dbClient.from('object_type_definitions').delete().eq('id', objId);
     if (error) {
       console.error('Supabase object_type_definitions delete error:', error);
       throw new Error(error.message || 'Database delete failed for custom module.');
@@ -2600,7 +2664,7 @@ const metadataService = {
     const objDef = await metadataService.getObjectTypeByApiName(objectType, organizationId);
     if (!objDef) return null;
 
-    let query = supabase
+    let query = dbClient
       .from('page_layouts')
       .select('layout_data')
       .eq('object_type_id', objDef.id)
@@ -2642,7 +2706,7 @@ const metadataService = {
       updated_at: now,
     };
 
-    const { data, error } = await supabase
+    const { data, error } = await dbClient
       .from('page_layouts')
       .upsert(payload, { onConflict: 'organization_id,object_type_id,layout_type' })
       .select()
@@ -2650,7 +2714,7 @@ const metadataService = {
 
     if (error) {
       console.error('PostgreSQL page_layouts upsert error:', error.message);
-      const { data: existing } = await supabase
+      const { data: existing } = await dbClient
         .from('page_layouts')
         .select('id')
         .eq('object_type_id', objDef.id)
@@ -2658,12 +2722,12 @@ const metadataService = {
         .maybeSingle();
 
       if (existing?.id) {
-        await supabase
+        await dbClient
           .from('page_layouts')
           .update({ layout_data: layoutConfig, updated_at: now })
           .eq('id', existing.id);
       } else {
-        await supabase
+        await dbClient
           .from('page_layouts')
           .insert(payload);
       }

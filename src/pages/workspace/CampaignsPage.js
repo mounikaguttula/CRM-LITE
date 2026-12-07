@@ -225,15 +225,16 @@ function CampaignsPage() {
   const { user } = useAuth() || {};
   const permissions = workspace.permissions;
   const campaignPerm = permissions?.campaign || permissions?.campaigns;
+  const isAdmin = String(workspace?.currentUser?.role || workspace?.currentUser?.role_name || user?.role || '').toLowerCase().includes('admin');
 
-  const canRead = campaignPerm?.canRead !== false;
-  const canCreate = campaignPerm?.canCreate !== false && campaignPerm?.canUpdate !== false;
-  const canDelete = campaignPerm?.canDelete !== false;
+  const canRead = campaignPerm ? Boolean(campaignPerm.canRead || campaignPerm.can_read) : isAdmin;
+  const canCreate = campaignPerm ? Boolean((campaignPerm.canCreate || campaignPerm.can_create) && (campaignPerm.canUpdate || campaignPerm.can_update || campaignPerm.canEdit)) : isAdmin;
+  const canDelete = campaignPerm ? Boolean(campaignPerm.canDelete || campaignPerm.can_delete) : isAdmin;
 
   // Resolve user's actual company / organization name for clean prefilling
-  const companyName = (workspace?.company?.name && workspace?.company?.name !== 'Acme Corp')
+  const companyName = workspace?.company?.name
     ? workspace.company.name
-    : (user?.organization_name || user?.company_name || 'TechMantra');
+    : (user?.organization_name || user?.company_name || '');
 
   const resolveCompanyTag = (val) => {
     if (typeof val !== 'string') return val || '';

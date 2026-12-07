@@ -31,7 +31,7 @@ const getRuleById = async (req, res, next) => {
 
 const createRule = async (req, res, next) => {
   try {
-    await metadataService.checkPermission(req.user, 'validation_rule', 'create');
+    await metadataService.checkAdminPermission(req.user);
     const organizationId = req.user?.organization_id;
     const userId = req.user?.id;
     const rule = await validationRuleService.createRule(req.body, organizationId, userId);
@@ -55,7 +55,7 @@ const createRule = async (req, res, next) => {
 
 const updateRule = async (req, res, next) => {
   try {
-    await metadataService.checkPermission(req.user, 'validation_rule', 'update');
+    await metadataService.checkAdminPermission(req.user);
     const { id } = req.params;
     const organizationId = req.user?.organization_id;
     const rule = await validationRuleService.updateRule(id, req.body, organizationId);
@@ -79,7 +79,7 @@ const updateRule = async (req, res, next) => {
 
 const toggleRule = async (req, res, next) => {
   try {
-    await metadataService.checkPermission(req.user, 'validation_rule', 'update');
+    await metadataService.checkAdminPermission(req.user);
     const { id } = req.params;
     const { is_active } = req.body;
     const organizationId = req.user?.organization_id;
@@ -105,7 +105,7 @@ const toggleRule = async (req, res, next) => {
 
 const deleteRule = async (req, res, next) => {
   try {
-    await metadataService.checkPermission(req.user, 'validation_rule', 'delete');
+    await metadataService.checkAdminPermission(req.user);
     const { id } = req.params;
     const organizationId = req.user?.organization_id;
     await validationRuleService.deleteRule(id, organizationId);

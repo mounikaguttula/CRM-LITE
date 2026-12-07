@@ -1,4 +1,6 @@
 const supabase = require('../config/supabase');
+const { supabaseAdmin } = require('../config/supabase');
+const dbClient = supabaseAdmin || supabase;
 const formService = require('../services/formService');
 const metadataService = require('../services/metadataService');
 const auditService = require('../services/auditService');
@@ -175,6 +177,8 @@ const formController = {
    */
   updateSubmissionAttendance: async (req, res, next) => {
     try {
+      await metadataService.checkPermission(req.user, 'form_submission', 'update');
+
       const { id } = req.params;
       const organizationId = req.user?.organization_id;
       const { submission_ids, attendance_status } = req.body || {};
@@ -189,7 +193,10 @@ const formController = {
       const result = await formService.updateSubmissionAttendance(id, submission_ids, attendance_status, organizationId);
       return res.status(200).json(result);
     } catch (err) {
-      return res.status(400).json({
+      if (err?.statusCode === 403) {
+        return res.status(403).json({ success: false, statusCode: 403, error: 'Forbidden', message: err.message });
+      }
+      return res.status(err?.statusCode || 400).json({
         success: false,
         message: err.message || 'Failed to update attendance status.',
       });
@@ -202,6 +209,8 @@ const formController = {
    */
   sendEmailRegistrants: async (req, res, next) => {
     try {
+      await metadataService.checkPermission(req.user, 'form', 'update');
+
       const { id } = req.params;
       const organizationId = req.user?.organization_id;
       const { subject, body, targetAudience, attendanceFilter, submission_ids, custom_emails } = req.body || {};
@@ -209,7 +218,10 @@ const formController = {
       const result = await formService.sendFormRegistrantsEmail(id, { subject, body, targetAudience, attendanceFilter, submission_ids, custom_emails }, organizationId);
       return res.status(200).json(result);
     } catch (err) {
-      return res.status(400).json({
+      if (err?.statusCode === 403) {
+        return res.status(403).json({ success: false, statusCode: 403, error: 'Forbidden', message: err.message });
+      }
+      return res.status(err?.statusCode || 400).json({
         success: false,
         message: err.message || 'Failed to send email to form registrants.',
       });
@@ -222,6 +234,8 @@ const formController = {
    */
   listOrgMedia: async (req, res, next) => {
     try {
+      await metadataService.checkPermission(req.user, 'form', 'read');
+
       const organizationId = req.user?.organization_id || req.user?.company_id;
       if (!organizationId) {
         return res.status(401).json({ success: false, message: 'Unauthorized: Company identification missing from user session.' });
@@ -233,6 +247,9 @@ const formController = {
         data: media,
       });
     } catch (err) {
+      if (err?.statusCode === 403) {
+        return res.status(403).json({ success: false, statusCode: 403, error: 'Forbidden', message: err.message });
+      }
       next(err);
     }
   },
@@ -243,6 +260,8 @@ const formController = {
    */
   uploadMedia: async (req, res, next) => {
     try {
+      await metadataService.checkPermission(req.user, 'form', 'create');
+
       const organizationId = req.user?.organization_id || req.user?.company_id;
       if (!organizationId) {
         return res.status(401).json({ success: false, message: 'Unauthorized: Company identification missing from user session.' });
@@ -260,7 +279,7 @@ const formController = {
 
       // Check if form exists in DB across all tenants to prevent cross-company form uploads
       if (targetFormId && targetFormId !== 'general') {
-        const { data: rawForm } = await supabase
+        const { data: rawForm } = await dbClient
           .from('universal_table')
           .select('id, organization_id')
           .eq('id', targetFormId)
@@ -286,7 +305,10 @@ const formController = {
         ...uploadRes,
       });
     } catch (err) {
-      return res.status(400).json({
+      if (err?.statusCode === 403) {
+        return res.status(403).json({ success: false, statusCode: 403, error: 'Forbidden', message: err.message });
+      }
+      return res.status(err?.statusCode || 400).json({
         success: false,
         message: err.message || 'Failed to upload media asset.',
       });
@@ -299,6 +321,8 @@ const formController = {
    */
   deleteMedia: async (req, res, next) => {
     try {
+      await metadataService.checkPermission(req.user, 'form', 'delete');
+
       const organizationId = req.user?.organization_id || req.user?.company_id;
       if (!organizationId) {
         return res.status(401).json({ success: false, message: 'Unauthorized: Company identification missing from user session.' });
@@ -312,7 +336,10 @@ const formController = {
       const result = await formService.deleteMediaFile(file_path, organizationId);
       return res.status(200).json(result);
     } catch (err) {
-      return res.status(400).json({
+      if (err?.statusCode === 403) {
+        return res.status(403).json({ success: false, statusCode: 403, error: 'Forbidden', message: err.message });
+      }
+      return res.status(err?.statusCode || 400).json({
         success: false,
         message: err.message || 'Failed to delete media asset.',
       });

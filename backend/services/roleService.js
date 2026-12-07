@@ -1,12 +1,11 @@
 const supabase = require('../config/supabase');
+const { supabaseAdmin } = require('../config/supabase');
 const redisClient = require('../config/redis');
 
+const dbClient = supabaseAdmin || supabase;
 const isUuid = (val) => Boolean(val && typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 
-// In-memory persistent hierarchy store per organization
-const PERSISTED_HIERARCHY = {};
-
-// In-memory roles cache per organization
+// In-memory roles cache per organization (invalidated on write; DB is source of truth)
 const rolesCache = new Map();
 
 const invalidateMetadataCache = async (organizationId) => {
@@ -85,96 +84,78 @@ const DEFAULT_ROLES = [
  */
 class RoleService {
   async getRolesByOrganization(organizationId) {
-    const cacheKey = organizationId || 'global';
+    if (!organizationId || !isUuid(organizationId)) {
+      const err = new Error('Valid organization context is required.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const cacheKey = organizationId;
     const cached = rolesCache.get(cacheKey);
     if (cached && (Date.now() - cached.timestamp < 60000)) {
       return cached.data;
     }
 
-    let orgRoles = [];
-
-    if (organizationId && isUuid(organizationId)) {
-      const { data, error } = await supabase
+    const [rolesRes, objsRes, usersRes] = await Promise.all([
+      dbClient
         .from('roles')
         .select('*')
         .eq('organization_id', organizationId)
-        .order('created_at', { ascending: true });
-      if (!error && data) {
-        orgRoles = data;
-      }
-    }
+        .order('created_at', { ascending: true }),
+      dbClient
+        .from('object_type_definitions')
+        .select('id, api_name, is_system')
+        .or(`organization_id.eq.${organizationId},organization_id.is.null`),
+      dbClient
+        .from('users')
+        .select('id, role_id')
+        .eq('organization_id', organizationId),
+    ]);
 
-    // Fetch global system template roles (organization_id is null)
-    const { data: systemData } = await supabase
-      .from('roles')
-      .select('*')
-      .is('organization_id', null)
-      .order('created_at', { ascending: true });
+    const combined = (!rolesRes.error && rolesRes.data) ? [...rolesRes.data] : [];
 
-    let sysRoles = Array.isArray(systemData) ? [...systemData] : [];
-    const sysNames = new Set(sysRoles.map((sr) => (sr.role_name || sr.name || '').toLowerCase()));
-    DEFAULT_ROLES.forEach((dr) => {
-      const drName = (dr.role_name || dr.name || '').toLowerCase();
-      if (!sysNames.has(drName)) {
-        sysRoles.push(dr);
-        sysNames.add(drName);
-      }
-    });
-
-    // Merge custom org roles with standard system template roles so all standard roles are always available
-    const combined = [...orgRoles];
-    const existingNames = new Set(orgRoles.map(r => (r.role_name || r.name || '').toLowerCase()));
-
-    sysRoles.forEach((sr) => {
-      const srName = (sr.role_name || sr.name || '').toLowerCase();
-      if (!existingNames.has(srName)) {
-        combined.push(sr);
-        existingNames.add(srName);
-      }
-    });
-
-    // Fetch Object definitions count for calculating objects metrics
+    // Calculate object counts
     let totalObjects = 18;
     let customObjects = 6;
-    try {
-      let objQuery = supabase.from('object_type_definitions').select('id, api_name, is_system');
-      if (organizationId && isUuid(organizationId)) {
-        objQuery = objQuery.or(`organization_id.eq.${organizationId},organization_id.is.null`);
-      }
-      const { data: objs } = await objQuery;
-      if (objs && objs.length > 0) {
-        totalObjects = objs.length;
-        customObjects = objs.filter(o => o.is_system === false || (o.api_name && o.api_name.endsWith('__c'))).length;
-      }
-    } catch (e) {
-      console.warn('Could not calculate object counts:', e.message);
+    if (!objsRes.error && objsRes.data && objsRes.data.length > 0) {
+      totalObjects = objsRes.data.length;
+      customObjects = objsRes.data.filter(o => o.is_system === false || (o.api_name && o.api_name.endsWith('__c'))).length;
     }
 
-    // Fetch User counts per role
-    let userCountsByRole = {};
-    try {
-      const { data: users } = await supabase.from('users').select('id, role_id, first_name, last_name, email, status');
-      if (users && users.length > 0) {
-        users.forEach(u => {
-          if (u.role_id) {
-            userCountsByRole[u.role_id] = (userCountsByRole[u.role_id] || 0) + 1;
-          }
-        });
-      }
-    } catch (e) {
-      console.warn('Could not fetch user counts:', e.message);
+    // Aggregate user counts per role strictly scoped to organizationId
+    const userCountsByRole = {};
+    if (!usersRes.error && usersRes.data && usersRes.data.length > 0) {
+      usersRes.data.forEach(u => {
+        if (u.role_id) {
+          userCountsByRole[u.role_id] = (userCountsByRole[u.role_id] || 0) + 1;
+        }
+      });
     }
 
-    const orgId = organizationId || '40f7407a-a751-4090-9012-f383b1e68de5';
-    const savedHierarchy = PERSISTED_HIERARCHY[orgId] || null;
+    const roleById = new Map(combined.map(r => [String(r.id), r]));
+    const computeDepth = (role) => {
+      let hops = 0;
+      let curr = role;
+      const visited = new Set([String(role.id)]);
+      while (curr.parent_role_id && roleById.has(String(curr.parent_role_id)) && !visited.has(String(curr.parent_role_id))) {
+        curr = roleById.get(String(curr.parent_role_id));
+        visited.add(String(curr.id));
+        hops += 1;
+      }
+      const rootRank = this.getRoleRank(curr.role_name || curr.name).rank;
+      return rootRank + hops;
+    };
 
     let rolesList = combined.map(r => {
-      const uCount = userCountsByRole[r.id] !== undefined ? userCountsByRole[r.id] : (r.user_count || (r.role_name === 'Administrator' ? 12 : r.role_name === 'CRM Manager' ? 28 : 10));
+      const uCount = userCountsByRole[r.id] || 0;
       const formattedDate = r.updated_at
         ? new Date(r.updated_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
         : '31 Jul 2026';
 
       const rankInfo = this.getRoleRank(r.role_name || r.name);
+      const parentObj = r.parent_role_id ? roleById.get(String(r.parent_role_id)) : null;
+      const hasParentChain = Boolean(r.parent_role_id && parentObj);
+      const level = hasParentChain ? computeDepth(r) : rankInfo.rank;
 
       return {
         id: r.id,
@@ -189,42 +170,13 @@ class RoleService {
         is_system: Boolean(r.is_system),
         organization_id: r.organization_id || null,
         parent_role_id: r.parent_role_id || null,
-        hierarchy_level: rankInfo.rank,
-        parent_role_name: rankInfo.parentName,
+        hierarchy_level: level,
+        level,
+        parent_role_name: parentObj ? (parentObj.role_name || parentObj.name) : rankInfo.parentName,
       };
     });
 
-    if (savedHierarchy && Array.isArray(savedHierarchy) && savedHierarchy.length > 0) {
-      const orderMap = {};
-      savedHierarchy.forEach((sh, idx) => {
-        if (sh.id) orderMap[sh.id.toLowerCase()] = idx;
-        const rName = (sh.role_name || sh.name || '').toLowerCase();
-        if (rName) orderMap[rName] = idx;
-      });
-
-      rolesList.sort((a, b) => {
-        const idA = (a.id || '').toLowerCase();
-        const idB = (b.id || '').toLowerCase();
-        const nameA = (a.role_name || a.name || '').toLowerCase();
-        const nameB = (b.role_name || b.name || '').toLowerCase();
-
-        const idxA = orderMap[idA] !== undefined ? orderMap[idA] : (orderMap[nameA] !== undefined ? orderMap[nameA] : 999);
-        const idxB = orderMap[idB] !== undefined ? orderMap[idB] : (orderMap[nameB] !== undefined ? orderMap[nameB] : 999);
-        return idxA - idxB;
-      });
-
-      rolesList = rolesList.map((r, idx) => {
-        const rName = (r.role_name || r.name || '').toLowerCase();
-        const sh = savedHierarchy.find(s => (s.id && s.id === r.id) || (s.name || s.role_name || '').toLowerCase() === rName);
-        return {
-          ...r,
-          hierarchy_level: idx + 1,
-          level: idx + 1,
-          parent_role_id: sh?.parent_role_id || r.parent_role_id,
-          parent_role_name: sh?.parent_role_name || r.parent_role_name,
-        };
-      });
-    }
+    rolesList.sort((a, b) => (a.hierarchy_level - b.hierarchy_level) || String(a.role_name).localeCompare(String(b.role_name)));
 
     rolesCache.set(cacheKey, { timestamp: Date.now(), data: rolesList });
     return rolesList;
@@ -271,13 +223,27 @@ class RoleService {
       throw err;
     }
 
-    const userRoleName = (currentUser.role || currentUser.role_name || '').toLowerCase();
+    const effectiveOrgId = organizationId || currentUser.organization_id;
+    if (!effectiveOrgId || !isUuid(effectiveOrgId)) {
+      const err = new Error('Valid organization context is required.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Resolve acting user's current role and active status from DB (never trust stale JWT role)
+    const resolvedDbRole = await this.resolveAuthenticatedUserRole(currentUser);
+    if (!resolvedDbRole) {
+      const err = new Error('User account is inactive or lacks a valid role.');
+      err.statusCode = 403;
+      throw err;
+    }
+    const userRoleName = resolvedDbRole.toLowerCase();
     const userRoleId = currentUser.role_id;
 
     // Resolve target role object if ID or string was passed
     let targetRole = targetRoleIdOrObj;
     if (typeof targetRoleIdOrObj === 'string') {
-      targetRole = await this.getRoleByIdOrName(targetRoleIdOrObj, organizationId || currentUser.organization_id);
+      targetRole = await this.getRoleByIdOrName(targetRoleIdOrObj, effectiveOrgId);
     }
 
     if (!targetRole) {
@@ -301,17 +267,12 @@ class RoleService {
       throw err;
     }
 
-    // 2. Tenant isolation check
-    const userOrgId = currentUser.organization_id;
+    // 2. Strict Tenant Isolation: role must belong to effectiveOrgId (never allow mutating global/other-org roles)
     const targetOrgId = targetRole.organization_id;
-    const isTargetSystem = Boolean(targetRole.is_system || !targetOrgId || targetOrgId === 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33');
-    if (!isTargetSystem && userOrgId && targetOrgId && String(userOrgId) !== String(targetOrgId)) {
-      const effectiveOrgId = organizationId || userOrgId;
-      if (String(effectiveOrgId) !== String(targetOrgId)) {
-        const err = new Error('Access denied. Organization scope mismatch.');
-        err.statusCode = 403;
-        throw err;
-      }
+    if (!targetOrgId || String(targetOrgId) !== String(effectiveOrgId)) {
+      const err = new Error('Access denied. Organization scope mismatch.');
+      err.statusCode = 403;
+      throw err;
     }
 
     // 3. Hierarchy Rank check
@@ -320,14 +281,14 @@ class RoleService {
 
     // Roles of rank 4 or 5 (CRM Executive, Relationship Manager, Read Only User) cannot manage ANY role
     if (userRankInfo.rank >= 4) {
-      const err = new Error(`Role "${currentUser.role || currentUser.role_name}" does not have authority to manage role permissions.`);
+      const err = new Error(`Role "${resolvedDbRole}" does not have authority to manage role permissions.`);
       err.statusCode = 403;
       throw err;
     }
 
     // User rank must be strictly higher in authority (numerically smaller rank) than target rank
     if (userRankInfo.rank >= targetRankInfo.rank) {
-      const err = new Error(`Role "${currentUser.role || currentUser.role_name}" does not have authority to manage role "${targetRole.role_name || targetRole.name}".`);
+      const err = new Error(`Role "${resolvedDbRole}" does not have authority to manage role "${targetRole.role_name || targetRole.name}".`);
       err.statusCode = 403;
       throw err;
     }
@@ -363,13 +324,27 @@ class RoleService {
       throw err;
     }
 
-    const userRoleName = (currentUser.role || currentUser.role_name || '').toLowerCase();
-    const userRankInfo = this.getRoleRank(userRoleName);
     const effectiveOrgId = organizationId || currentUser.organization_id;
+    if (!effectiveOrgId || !isUuid(effectiveOrgId)) {
+      const err = new Error('Valid organization context is required.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Resolve acting user's current role and active status from DB (never trust stale JWT role)
+    const resolvedDbRole = await this.resolveAuthenticatedUserRole(currentUser);
+    if (!resolvedDbRole) {
+      const err = new Error('User account is inactive or lacks a valid role.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const userRoleName = resolvedDbRole.toLowerCase();
+    const userRankInfo = this.getRoleRank(userRoleName);
 
     // Ranks 4 & 5 cannot manage user role assignments
     if (userRankInfo.rank >= 4) {
-      const err = new Error(`Role "${currentUser.role || currentUser.role_name}" does not have authority to manage user role assignments.`);
+      const err = new Error(`Role "${resolvedDbRole}" does not have authority to manage user role assignments.`);
       err.statusCode = 403;
       throw err;
     }
@@ -380,9 +355,13 @@ class RoleService {
       if (typeof targetUserOrId === 'object') {
         targetUser = targetUserOrId;
       } else if (typeof targetUserOrId === 'string') {
-        let { data } = await supabase.from('users').select('*, roles(role_name)').eq('id', targetUserOrId).maybeSingle();
+        let userQuery = dbClient.from('users').select('*, roles(role_name)').eq('id', targetUserOrId);
+        if (effectiveOrgId) userQuery = userQuery.eq('organization_id', effectiveOrgId);
+        let { data } = await userQuery.maybeSingle();
         if (!data) {
-          const { data: byEmail } = await supabase.from('users').select('*, roles(role_name)').eq('email', targetUserOrId).maybeSingle();
+          let emailQuery = dbClient.from('users').select('*, roles(role_name)').eq('email', targetUserOrId);
+          if (effectiveOrgId) emailQuery = emailQuery.eq('organization_id', effectiveOrgId);
+          const { data: byEmail } = await emailQuery.maybeSingle();
           data = byEmail || null;
         }
         targetUser = data || null;
@@ -459,12 +438,18 @@ class RoleService {
   async getRoleByIdOrName(roleIdOrName, organizationId) {
     if (!roleIdOrName) return null;
     if (isUuid(roleIdOrName)) {
-      const { data } = await supabase.from('roles').select('*').eq('id', roleIdOrName).maybeSingle();
+      let q = dbClient.from('roles').select('*').eq('id', roleIdOrName);
+      if (organizationId && isUuid(organizationId)) {
+        q = q.or(`organization_id.eq.${organizationId},organization_id.is.null`);
+      } else {
+        q = q.is('organization_id', null);
+      }
+      const { data } = await q.maybeSingle();
       if (data) return data;
     }
 
     if (organizationId && isUuid(organizationId)) {
-      const { data: orgData } = await supabase
+      const { data: orgData } = await dbClient
         .from('roles')
         .select('*')
         .ilike('role_name', roleIdOrName)
@@ -476,61 +461,60 @@ class RoleService {
     const fallback = DEFAULT_ROLES.find(r => r.id === roleIdOrName || r.role_name.toLowerCase() === String(roleIdOrName).toLowerCase());
     if (fallback) return fallback;
 
-    const { data: sysData } = await supabase.from('roles').select('*').ilike('role_name', roleIdOrName).maybeSingle();
+    const { data: sysData } = await dbClient
+      .from('roles')
+      .select('*')
+      .ilike('role_name', roleIdOrName)
+      .is('organization_id', null)
+      .maybeSingle();
     return sysData || null;
   }
 
   async getRoleDetails(roleId, organizationId) {
     if (!roleId) throw new Error('Role ID is required.');
+    if (!organizationId || !isUuid(organizationId)) {
+      const err = new Error('Valid organization context is required.');
+      err.statusCode = 400;
+      throw err;
+    }
 
     let role = null;
     if (isUuid(roleId)) {
-      const { data: rData } = await supabase.from('roles').select('*').eq('id', roleId).maybeSingle();
+      const { data: rData } = await dbClient
+        .from('roles')
+        .select('*')
+        .eq('id', roleId)
+        .eq('organization_id', organizationId)
+        .maybeSingle();
       if (rData) role = rData;
     }
 
     if (!role) {
-      const fallback = DEFAULT_ROLES.find(r => r.id === roleId || r.role_name.toLowerCase() === roleId.toLowerCase());
-      if (fallback) {
-        role = fallback;
-      } else {
-        role = { id: roleId, role_name: roleId, description: 'Custom role', status: 'active' };
-      }
+      const err = new Error('Role not found.');
+      err.statusCode = 404;
+      throw err;
     }
 
-    // Fetch object permissions from object_permissions table
+    // Fetch object_permissions, field_permissions, and assigned users in parallel, scoped to organizationId
     let objectPermissions = [];
-    if (isUuid(role.id)) {
-      const { data: opData } = await supabase.from('object_permissions').select('*').eq('role_id', role.id);
-      if (opData) objectPermissions = opData;
-    }
-
-    // Fetch field permissions from field_permissions table
     let fieldPermissions = [];
-    if (isUuid(role.id)) {
-      const { data: fpData } = await supabase.from('field_permissions').select('*').eq('role_id', role.id);
-      if (fpData) fieldPermissions = fpData;
-    }
-
-    // Fetch assigned users list
     let assignedUsers = [];
     if (isUuid(role.id)) {
-      const { data: uData } = await supabase.from('users').select('id, first_name, last_name, email, status').eq('role_id', role.id);
-      if (uData && uData.length > 0) {
-        assignedUsers = uData.map(u => ({
+      const [opRes, fpRes, uRes] = await Promise.all([
+        dbClient.from('object_permissions').select('*').eq('role_id', role.id).eq('organization_id', organizationId),
+        dbClient.from('field_permissions').select('*').eq('role_id', role.id).eq('organization_id', organizationId),
+        dbClient.from('users').select('id, first_name, last_name, email, status').eq('organization_id', organizationId).eq('role_id', role.id),
+      ]);
+      if (opRes.data) objectPermissions = opRes.data;
+      if (fpRes.data) fieldPermissions = fpRes.data;
+      if (uRes.data && uRes.data.length > 0) {
+        assignedUsers = uRes.data.map(u => ({
           id: u.id,
           name: `${u.first_name || ''} ${u.last_name || ''}`.trim() || u.email,
           email: u.email,
           status: u.status || 'active',
         }));
       }
-    }
-
-    if (assignedUsers.length === 0) {
-      assignedUsers = [
-        { id: 'u1', name: 'Priya Rao', email: 'priya@acme.com', status: 'active' },
-        { id: 'u2', name: 'Marcus Chen', email: 'marcus@acme.com', status: 'active' },
-      ];
     }
 
     return {
@@ -549,34 +533,20 @@ class RoleService {
   }
 
   /**
-   * Idempotent backfill: Ensures every role has explicit object_permissions rows for all object definitions.
+   * Idempotent backfill: Ensures every org role has explicit object_permissions rows for all object definitions.
    * NEVER overwrites existing custom permissions.
    */
   async ensurePermissionRowsExist(organizationId) {
     try {
-      let orgId = isUuid(organizationId) ? organizationId : '40f7407a-a751-4090-9012-f383b1e68de5';
-
-      // Seed default enterprise roles if missing
-      const defaultRoles = [
-        { id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33', organization_id: orgId, role_name: 'Administrator', description: 'Full administrative access to all CRM features.' },
-        { id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a34', organization_id: orgId, role_name: 'CRM Manager', description: 'Full management access to sales and customer operations.' },
-        { id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a38', organization_id: orgId, role_name: 'CRM Manager Clone', description: 'CRM CRUD access according to assigned department/team scope.' },
-        { id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a35', organization_id: orgId, role_name: 'Relationship Manager', description: 'Access to manage client relationships, deals, and communication.' },
-        { id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a36', organization_id: orgId, role_name: 'CRM Executive', description: 'Standard operational access to leads, accounts, and tasks.' },
-        { id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a37', organization_id: orgId, role_name: 'Read Only User', description: 'Read-only access across all standard CRM objects and reports.' },
-      ];
-
-      for (const r of defaultRoles) {
-        const { data: existing } = await supabase.from('roles').select('id').eq('id', r.id).maybeSingle();
-        if (!existing) {
-          await supabase.from('roles').insert(r);
-        }
+      if (!isUuid(organizationId)) {
+        throw new Error('Valid organizationId is required for ensurePermissionRowsExist.');
       }
+      const orgId = organizationId;
 
       const [{ data: roles }, { data: objectDefs }, { data: existingOpRows }] = await Promise.all([
-        supabase.from('roles').select('id, role_name').or(`organization_id.eq.${orgId},organization_id.is.null`),
-        supabase.from('object_type_definitions').select('id, api_name').or(`organization_id.eq.${orgId},organization_id.is.null`),
-        supabase.from('object_permissions').select('id, role_id, object_type_id'),
+        dbClient.from('roles').select('id, role_name').eq('organization_id', orgId),
+        dbClient.from('object_type_definitions').select('id, api_name').or(`organization_id.eq.${orgId},organization_id.is.null`),
+        dbClient.from('object_permissions').select('id, role_id, object_type_id').eq('organization_id', orgId),
       ]);
 
       if (!roles || !objectDefs) return;
@@ -616,7 +586,7 @@ class RoleService {
       }
 
       if (missingRows.length > 0) {
-        const { error: insErr } = await supabase
+        const { error: insErr } = await dbClient
           .from('object_permissions')
           .insert(missingRows);
 
@@ -636,29 +606,27 @@ class RoleService {
     if (!roleData.role_name && !roleData.name) {
       throw new Error('Role name is required.');
     }
+    if (!organizationId || !isUuid(organizationId)) {
+      const err = new Error('Valid organization context is required to create a role.');
+      err.statusCode = 400;
+      throw err;
+    }
 
     const payload = {
-      organization_id: isUuid(organizationId) ? organizationId : 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+      organization_id: organizationId,
       role_name: roleData.role_name || roleData.name,
       description: roleData.description || '',
+      is_system: false,
+      parent_role_id: isUuid(roleData.parent_role_id) ? roleData.parent_role_id : null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
 
-    const { data: newRole, error } = await supabase.from('roles').insert(payload).select().single();
-    if (error) {
-      console.warn('Supabase roles insert error, returning simulated object:', error.message);
-      return {
-        id: `role_${Date.now()}`,
-        role_name: payload.role_name,
-        name: payload.role_name,
-        description: payload.description,
-        user_count: 0,
-        objects_count: 18,
-        custom_objects_count: 6,
-        updated_at: '31 Jul 2026',
-        status: 'active',
-      };
+    const { data: newRole, error } = await dbClient.from('roles').insert(payload).select().single();
+    if (error || !newRole) {
+      const err = new Error(`Failed to create role: ${error?.message || 'Unknown database error'}`);
+      err.statusCode = 400;
+      throw err;
     }
 
     // Automatically populate object_permissions for the new role if clone_from_role_id is provided or default
@@ -667,11 +635,11 @@ class RoleService {
       let sourcePerms = [];
 
       if (cloneFromId && isUuid(cloneFromId)) {
-        const { data: cData } = await supabase.from('object_permissions').select('*').eq('role_id', cloneFromId);
+        const { data: cData } = await dbClient.from('object_permissions').select('*').eq('role_id', cloneFromId);
         if (cData) sourcePerms = cData;
       }
 
-      const { data: objectDefs } = await supabase
+      const { data: objectDefs } = await dbClient
         .from('object_type_definitions')
         .select('id')
         .or(`organization_id.eq.${newRole.organization_id},organization_id.is.null`);
@@ -710,7 +678,7 @@ class RoleService {
           };
         });
 
-        await supabase.from('object_permissions').upsert(newPermRows, { onConflict: 'role_id,object_type_id' });
+        await dbClient.from('object_permissions').upsert(newPermRows, { onConflict: 'role_id,object_type_id' });
       }
     } catch (permEx) {
       console.warn('Warning seeding object_permissions for new role:', permEx.message);
@@ -735,12 +703,37 @@ class RoleService {
     let roleId = typeof targetRole === 'object' ? (targetRole?.id || targetRole?.roleId) : targetRole;
     let updateData = typeof targetRole === 'object' ? targetRole : (updateDataPayload || {});
     if (!roleId) throw new Error('Role ID is required.');
+    if (!organizationId || !isUuid(organizationId)) {
+      const err = new Error('Valid organization context is required.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const orgId = organizationId;
 
-    // Fetch existing object definitions to resolve object_type_id if API names are passed
-    const { data: allObjDefs } = await supabase.from('object_type_definitions').select('id, api_name');
+    // Verify target role belongs to this organization before mutating
+    if (isUuid(roleId)) {
+      const { data: roleDb } = await dbClient
+        .from('roles')
+        .select('id, organization_id')
+        .eq('id', roleId)
+        .eq('organization_id', orgId)
+        .maybeSingle();
+      if (!roleDb) {
+        const err = new Error('Target role not found in this organization.');
+        err.statusCode = 404;
+        throw err;
+      }
+    }
+
+    // Fetch object definitions strictly scoped to this org + global system objects (org-specific takes precedence)
+    const { data: allObjDefs } = await dbClient
+      .from('object_type_definitions')
+      .select('id, api_name, organization_id')
+      .or(`organization_id.eq.${orgId},organization_id.is.null`);
     const objDefMap = new Map();
     if (allObjDefs) {
-      allObjDefs.forEach(o => {
+      const sortedDefs = [...allObjDefs].sort((a, b) => (a.organization_id ? 1 : 0) - (b.organization_id ? 1 : 0));
+      sortedDefs.forEach(o => {
         objDefMap.set(o.id, o.id);
         objDefMap.set(o.api_name, o.id);
         objDefMap.set(o.api_name.toLowerCase(), o.id);
@@ -749,19 +742,7 @@ class RoleService {
       });
     }
 
-    // Resolve organizationId fallback from role DB record or standard default tenant
-    let orgId = isUuid(organizationId) ? organizationId : null;
-    if (!orgId && isUuid(roleId)) {
-      const { data: roleDb } = await supabase.from('roles').select('organization_id').eq('id', roleId).maybeSingle();
-      if (roleDb?.organization_id && isUuid(roleDb.organization_id)) {
-        orgId = roleDb.organization_id;
-      }
-    }
-    if (!isUuid(orgId)) {
-      orgId = '40f7407a-a751-4090-9012-f383b1e68de5';
-    }
-
-    // 1. Update basic info and guarantee non-null organization_id in roles table
+    // 1. Update basic info strictly scoped to organization_id
     if (isUuid(roleId)) {
       const roleUpdates = {
         updated_at: new Date().toISOString(),
@@ -772,18 +753,16 @@ class RoleService {
       if (updateData.description !== undefined) {
         roleUpdates.description = updateData.description;
       }
-      if (isUuid(orgId)) {
-        roleUpdates.organization_id = orgId;
-      }
-      await supabase.from('roles').update(roleUpdates).eq('id', roleId);
+      await dbClient.from('roles').update(roleUpdates).eq('id', roleId).eq('organization_id', orgId);
     }
 
-    // 2. Persist object_permissions matrix if provided
+    // 2. Persist object_permissions matrix if provided (strictly scoped to orgId)
     if (isUuid(roleId) && updateData.objectPermissions && Array.isArray(updateData.objectPermissions)) {
-      const { data: existingOpRows, error: fetchOpErr } = await supabase
+      const { data: existingOpRows } = await dbClient
         .from('object_permissions')
         .select('id, object_type_id')
-        .eq('role_id', roleId);
+        .eq('role_id', roleId)
+        .eq('organization_id', orgId);
 
       console.log(`[updateRole Debug] roleId=${roleId}, orgId=${orgId}, fetched ${existingOpRows?.length} existing rows from DB`);
 
@@ -801,7 +780,7 @@ class RoleService {
 
       if (duplicateOpIds.length > 0) {
         console.warn(`🧹 Cleaning ${duplicateOpIds.length} duplicate object_permissions rows for role [${roleId}]`);
-        await supabase.from('object_permissions').delete().in('id', duplicateOpIds);
+        await dbClient.from('object_permissions').delete().in('id', duplicateOpIds).eq('organization_id', orgId);
       }
 
       const toUpdate = [];
@@ -835,23 +814,23 @@ class RoleService {
         }
       }
 
-      // Execute updates by primary key ID
-      for (const row of toUpdate) {
-        const { id, ...updateFields } = row;
-        const { data: resData, error: updErr } = await supabase
-          .from('object_permissions')
-          .update(updateFields)
-          .eq('id', id)
-          .select();
-        if (updErr) {
-          console.error(`❌ Failed to update object_permissions row [${id}]:`, updErr.message);
-          throw new Error(`Failed to update object permissions: ${updErr.message}`);
+      // Execute updates in parallel by primary key ID scoped to orgId
+      if (toUpdate.length > 0) {
+        const updateResults = await Promise.all(
+          toUpdate.map(({ id, ...updateFields }) =>
+            dbClient.from('object_permissions').update(updateFields).eq('id', id).eq('organization_id', orgId)
+          )
+        );
+        const failedUpd = updateResults.find((r) => r.error);
+        if (failedUpd?.error) {
+          console.error('❌ Failed to update object_permissions row:', failedUpd.error.message);
+          throw new Error(`Failed to update object permissions: ${failedUpd.error.message}`);
         }
       }
 
       // Execute inserts for new object permission rows
       if (toInsert.length > 0) {
-        const { error: insErr } = await supabase
+        const { error: insErr } = await dbClient
           .from('object_permissions')
           .insert(toInsert);
         if (insErr) {
@@ -861,12 +840,13 @@ class RoleService {
       }
     }
 
-    // 3. Persist field_permissions matrix if provided
+    // 3. Persist field_permissions matrix if provided (strictly scoped to orgId)
     if (isUuid(roleId) && updateData.fieldPermissions && Array.isArray(updateData.fieldPermissions)) {
-      const { data: existingFpRows, error: fetchFpErr } = await supabase
+      const { data: existingFpRows, error: fetchFpErr } = await dbClient
         .from('field_permissions')
         .select('id, field_definition_id')
-        .eq('role_id', roleId);
+        .eq('role_id', roleId)
+        .eq('organization_id', orgId);
 
       if (fetchFpErr) {
         console.warn('Error querying existing field_permissions:', fetchFpErr.message);
@@ -901,22 +881,23 @@ class RoleService {
         }
       }
 
-      // Execute field permission updates by primary key ID
-      for (const row of toUpdateFp) {
-        const { id, ...updateFields } = row;
-        const { error: updErr } = await supabase
-          .from('field_permissions')
-          .update(updateFields)
-          .eq('id', id);
-        if (updErr) {
-          console.error(`❌ Failed to update field_permissions row [${id}]:`, updErr.message);
-          throw new Error(`Failed to update field permissions: ${updErr.message}`);
+      // Execute field permission updates in parallel by primary key ID scoped to orgId
+      if (toUpdateFp.length > 0) {
+        const fpUpdateResults = await Promise.all(
+          toUpdateFp.map(({ id, ...updateFields }) =>
+            dbClient.from('field_permissions').update(updateFields).eq('id', id).eq('organization_id', orgId)
+          )
+        );
+        const failedFpUpd = fpUpdateResults.find((r) => r.error);
+        if (failedFpUpd?.error) {
+          console.error('❌ Failed to update field_permissions row:', failedFpUpd.error.message);
+          throw new Error(`Failed to update field permissions: ${failedFpUpd.error.message}`);
         }
       }
 
       // Execute field permission inserts
       if (toInsertFp.length > 0) {
-        const { error: insErr } = await supabase
+        const { error: insErr } = await dbClient
           .from('field_permissions')
           .insert(toInsertFp);
         if (insErr) {
@@ -953,24 +934,31 @@ class RoleService {
     const userId = currentUser.id || currentUser.user_id;
 
     if (userId && isUuid(userId)) {
-      const { data: userRow } = await supabase
+      let query = dbClient
         .from('users')
-        .select('id, role_id, roles(id, role_name)')
-        .eq('id', userId)
-        .maybeSingle();
+        .select('id, organization_id, role_id, status, roles(id, role_name)')
+        .eq('id', userId);
+      if (currentUser.organization_id && isUuid(currentUser.organization_id)) {
+        query = query.eq('organization_id', currentUser.organization_id);
+      }
 
-      if (userRow && userRow.roles?.role_name) {
+      const { data: userRow, error: userErr } = await query.maybeSingle();
+
+      if (userErr || !userRow || (userRow.status && userRow.status !== 'active')) {
+        return '';
+      }
+
+      if (userRow.roles?.role_name) {
         return userRow.roles.role_name;
       }
 
-      if (userRow && userRow.role_id) {
-        const roleObj = await this.getRoleByIdOrName(userRow.role_id, currentUser.organization_id);
+      if (userRow.role_id) {
+        const roleObj = await this.getRoleByIdOrName(userRow.role_id, userRow.organization_id || currentUser.organization_id);
         if (roleObj && roleObj.role_name) {
           return roleObj.role_name;
         }
       }
 
-      // If user ID was provided but user record was not found in DB, do NOT fallback to untrusted payload
       return '';
     }
 
@@ -983,16 +971,23 @@ class RoleService {
   }
 
   /**
-   * Updates the role hierarchy with strict Administrator-only authorization and validation.
-   * Restricts hierarchy management exclusively to Administrator (rank 1).
+   * Updates the role hierarchy using public.roles.parent_role_id scoped by organization_id.
+   * Restricts hierarchy management exclusively to active Administrators (rank 1).
    */
   async updateRoleHierarchy(hierarchy, organizationId, currentUser) {
-    // 1. Resolve actual database role for the authenticated user
+    const orgId = organizationId || currentUser?.organization_id;
+    if (!orgId || !isUuid(orgId)) {
+      const err = new Error('Valid organization context is required to update role hierarchy.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // 1. Resolve actual active database role for the authenticated user
     const dbRoleName = await this.resolveAuthenticatedUserRole(currentUser);
     const userRankInfo = this.getRoleRank(dbRoleName);
 
     // 2. Strict Administrator-only authorization (rank 1)
-    if (userRankInfo.rank !== 1) {
+    if (!dbRoleName || userRankInfo.rank !== 1) {
       const err = new Error(`Role "${dbRoleName || currentUser?.role || currentUser?.role_name}" does not have authority to modify role hierarchy. Only Administrators can modify role hierarchy.`);
       err.statusCode = 403;
       throw err;
@@ -1004,16 +999,43 @@ class RoleService {
       throw err;
     }
 
-    // 3. Edge Case Validation: Self-parenting check
+    // 3. Fetch organization's own roles to enforce tenant ownership on every role ID and parent_role_id
+    const { data: orgRoles, error: orgRolesErr } = await dbClient
+      .from('roles')
+      .select('id, role_name, organization_id')
+      .eq('organization_id', orgId);
+
+    if (orgRolesErr) {
+      const err = new Error(`Failed to verify organization roles: ${orgRolesErr.message}`);
+      err.statusCode = 500;
+      throw err;
+    }
+
+    const validOrgRoleIds = new Set((orgRoles || []).map(r => String(r.id).toLowerCase()));
+    const roleNameById = new Map((orgRoles || []).map(r => [String(r.id).toLowerCase(), r.role_name]));
+
+    // 4. Edge Case Validation: Self-parenting and cross-org role checks
     for (const item of hierarchy) {
-      if (item.parent_role_id && item.id && String(item.parent_role_id) === String(item.id)) {
-        const err = new Error(`Role "${item.name || item.role_name}" cannot be its own parent.`);
-        err.statusCode = 400;
+      if (item.id && isUuid(item.id) && !validOrgRoleIds.has(String(item.id).toLowerCase())) {
+        const err = new Error(`Role "${item.name || item.role_name || item.id}" does not belong to your organization.`);
+        err.statusCode = 403;
         throw err;
+      }
+      if (item.parent_role_id) {
+        if (item.id && String(item.parent_role_id) === String(item.id)) {
+          const err = new Error(`Role "${item.name || item.role_name}" cannot be its own parent.`);
+          err.statusCode = 400;
+          throw err;
+        }
+        if (isUuid(item.parent_role_id) && !validOrgRoleIds.has(String(item.parent_role_id).toLowerCase())) {
+          const err = new Error(`Parent role "${item.parent_role_id}" does not belong to your organization.`);
+          err.statusCode = 403;
+          throw err;
+        }
       }
     }
 
-    // 4. Ensure Administrator remains at position 0 (Level 1 root)
+    // 5. Ensure Administrator remains at position 0 (Level 1 root)
     const adminIndex = hierarchy.findIndex(r => {
       const rName = String(r.name || r.role_name || '').toLowerCase();
       return rName.includes('admin') || rName.includes('administrator');
@@ -1024,7 +1046,7 @@ class RoleService {
       hierarchy.unshift(adminRole);
     }
 
-    // 5. Circular Dependency Check
+    // 6. Circular Dependency Check
     const parentMap = {};
     hierarchy.forEach((item, idx) => {
       const itemKey = (item.id || item.name || item.role_name || '').toLowerCase();
@@ -1048,27 +1070,49 @@ class RoleService {
       }
     }
 
-    // 6. Persist structure in PERSISTED_HIERARCHY map & clear cache
-    const orgId = organizationId || currentUser?.organization_id || '40f7407a-a751-4090-9012-f383b1e68de5';
-    PERSISTED_HIERARCHY[orgId] = hierarchy.map((item, idx) => {
+    // 7. Persist parent_role_id directly on public.roles scoped to orgId
+    const nowIso = new Date().toISOString();
+    const normalizedHierarchy = hierarchy.map((item, idx) => {
       const level = idx + 1;
       const parentObj = idx > 0 ? hierarchy[idx - 1] : null;
+      const resolvedParentId = idx === 0 ? null : (item.parent_role_id || (parentObj ? parentObj.id : null));
 
       return {
         ...item,
         level,
         hierarchy_level: level,
-        parent_role_id: item.parent_role_id || (parentObj ? parentObj.id : null),
-        parent_role_name: parentObj ? (parentObj.name || parentObj.role_name) : null,
+        parent_role_id: resolvedParentId,
+        parent_role_name: resolvedParentId
+          ? (roleNameById.get(String(resolvedParentId).toLowerCase()) || parentObj?.name || parentObj?.role_name || null)
+          : null,
       };
     });
+
+    for (const item of normalizedHierarchy) {
+      if (item.id && isUuid(item.id)) {
+        const { error: updErr } = await dbClient
+          .from('roles')
+          .update({
+            parent_role_id: item.parent_role_id || null,
+            updated_at: nowIso,
+          })
+          .eq('id', item.id)
+          .eq('organization_id', orgId);
+
+        if (updErr) {
+          const err = new Error(`Failed to persist role hierarchy: ${updErr.message}`);
+          err.statusCode = 500;
+          throw err;
+        }
+      }
+    }
 
     await invalidateMetadataCache(orgId);
 
     return {
       success: true,
       message: 'Role hierarchy updated successfully.',
-      hierarchy: PERSISTED_HIERARCHY[orgId],
+      hierarchy: normalizedHierarchy,
     };
   }
 }

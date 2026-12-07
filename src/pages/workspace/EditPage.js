@@ -94,7 +94,7 @@ function formatLookupValue(fieldName, val, record, currentUser, organization, co
     if (isUuid(val)) {
       if (record?.company_name) return record.company_name;
       if (record?.company?.name) return record.company.name;
-      return organization?.name || company?.name || 'Acme Corp';
+      return organization?.name || company?.name || '';
     }
     return String(val);
   }

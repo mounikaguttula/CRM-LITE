@@ -13,14 +13,34 @@ function Login() {
   const navigate = useNavigate();
   const { login, user } = useAuth();
 
-  // Parse URL search parameters for resetToken on mount
+  // Parse URL search parameters for inviteToken or resetToken on mount
   const [verifyingToken, setVerifyingToken] = useState(false);
   const [verificationError, setVerificationError] = useState('');
   const [tempSession, setTempSession] = useState(null);
+  const [pendingInviteToken, setPendingInviteToken] = useState(null);
 
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const inviteToken = params.get('inviteToken');
     const resetToken = params.get('resetToken');
+
+    if (inviteToken) {
+      setVerifyingToken(true);
+      setVerificationError('');
+
+      apiPost('/auth/verify-invite', { token: inviteToken })
+        .then(() => {
+          setPendingInviteToken(inviteToken);
+          setMode('reset-password');
+          setVerifyingToken(false);
+        })
+        .catch((err) => {
+          console.error('Invitation link verification failed:', err);
+          setVerificationError(err.message || 'Invalid or expired invitation link. Please ask your administrator to resend it.');
+          setVerifyingToken(false);
+        });
+      return;
+    }
 
     if (resetToken) {
       setVerifyingToken(true);
@@ -115,7 +135,7 @@ function Login() {
       setResetError('Password must be at least 6 characters.');
       return;
     }
-    if (!tempSession || !tempSession.token) {
+    if (!pendingInviteToken && (!tempSession || !tempSession.token)) {
       setResetError('No active recovery session found. Please request a new magic link.');
       return;
     }
@@ -124,13 +144,27 @@ function Login() {
     setResetError('');
 
     try {
-      await apiPost('/auth/reset-password', { password: resetPassword }, {
-        headers: {
-          'Authorization': `Bearer ${tempSession.token}`
+      if (pendingInviteToken) {
+        const res = await apiPost('/auth/complete-invite', {
+          token: pendingInviteToken,
+          password: resetPassword,
+        });
+        const resData = res?.data || res;
+        const sessionToken = resData?.token;
+        const sessionUser = resData?.user;
+        if (!sessionToken || !sessionUser) {
+          throw new Error('Invalid session payload received after activation.');
         }
-      });
-      // Save session now that password has been reset
-      setAuthSession(tempSession.token, tempSession.user);
+        setAuthSession(sessionToken, sessionUser);
+      } else {
+        await apiPost('/auth/reset-password', { password: resetPassword }, {
+          headers: {
+            'Authorization': `Bearer ${tempSession.token}`
+          }
+        });
+        // Save session now that password has been reset
+        setAuthSession(tempSession.token, tempSession.user);
+      }
       // Redirect to dashboard
       window.location.href = '/workspace/dashboard';
     } catch (err) {
@@ -261,13 +295,7 @@ function Login() {
 
     } catch (err) {
       console.error('Registration error:', err);
-      if (err.message && err.message.includes('Unable to connect')) {
-        setRegSuccess('Access request registered! Please ask your organization administrator to approve your access.');
-        setEmail(regEmail);
-        setTimeout(() => setMode('login'), 2500);
-      } else {
-        setRegError(err.message || 'Registration request failed. Please verify your Organization ID.');
-      }
+      setRegError(err.message || 'Registration request failed. Please verify your Organization ID.');
     } finally {
       setRegLoading(false);
     }
@@ -429,7 +457,8 @@ function Login() {
                 onClick={() => {
                   setVerificationError('');
                   const url = new URL(window.location.href);
-                  url.searchParams.delete('magicToken');
+                  url.searchParams.delete('inviteToken');
+                  url.searchParams.delete('resetToken');
                   window.history.replaceState({}, '', url.pathname);
                   setMode('login');
                 }}

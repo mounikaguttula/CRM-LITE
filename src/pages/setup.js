@@ -10,14 +10,13 @@ import RolesPermissions from './Setup/components/RolesPermissions';
 import CompanyInfo from './Setup/components/CompanyInfo';
 import Navbar from '../components/navbar';
 import ValidationRulesPage from './workspace/ValidationRulesPage';
-import FlowAutomations from './Setup/components/FlowAutomations';
 import AccessDenied from '../components/AccessDenied';
 import { useAuth } from '../context/AuthContext';
 import {
   LayoutDashboard, Users, Shield, Boxes, Building2,
   FileText, ArrowLeft, Settings, ShieldCheck, Sliders,
   Clock, CheckCircle, Zap, Globe, Database, Lock,
-  ArrowUpRight, Server, Cpu, ChevronRight, Workflow, LogOut,
+  ArrowUpRight, Server, Cpu, ChevronRight, LogOut,
 } from 'lucide-react';
 
 /* ─── Format Relative Time ─── */
@@ -86,12 +85,6 @@ function getActivityMeta(item) {
     if (action === 'create') title = 'Validation rule created';
     else if (action === 'update') title = 'Validation rule updated';
     else if (action === 'delete') title = 'Validation rule deleted';
-  } else if (entityType === 'flow' || entityType === 'automation') {
-    Icon = Workflow;
-    color = '#ff9a9e';
-    if (action === 'create') title = 'Automation flow created';
-    else if (action === 'update') title = 'Automation flow updated';
-    else if (action === 'delete') title = 'Automation flow deleted';
   } else if (entityType === 'organization' || entityType === 'company') {
     Icon = Building2;
     color = '#f6d365';
@@ -604,7 +597,6 @@ function Setup() {
       items: [
         { id: 'modules', label: 'Modules', icon: Boxes },
         { id: 'validation', label: 'Record Rules', icon: FileText },
-        // { id: 'automations', label: 'Flow Automations', icon: Workflow },
       ],
     },
   ];
@@ -705,21 +697,6 @@ function Setup() {
   };
 
   const quickActions = getQuickActionsForRole();
-
-  const healthItems = [
-    { label: 'API Gateway', value: 'Operational', icon: Server, ok: true },
-    { label: 'Database', value: 'Connected', icon: Database, ok: true },
-    { label: 'Auth & SSO', value: 'Active', icon: Lock, ok: true },
-    { label: 'CDN & Edge', value: 'Healthy', icon: Globe, ok: true },
-  ];
-
-  const activityFeed = [
-    { action: 'Custom field added', target: 'Lead module', time: '2m ago', color: '#00b09b', icon: Boxes },
-    { action: 'User invited', target: 'developer@team.io', time: '15m ago', color: '#f5576c', icon: Users },
-    { action: 'Role permissions updated', target: 'Manager role', time: '1h ago', color: '#764ba2', icon: Shield },
-    { action: 'Module schema modified', target: 'Deal module', time: '3h ago', color: '#4facfe', icon: Database },
-    { action: 'Company settings saved', target: 'Org profile', time: 'Yesterday', color: '#f6d365', icon: Building2 },
-  ];
 
   return (
     <WorkspaceProvider>
@@ -1023,7 +1000,6 @@ function Setup() {
                             { label: 'Modules', key: 'modules', icon: Boxes, color: '#00b09b', onClick: () => setActiveTab('modules') },
                             { label: 'Fields', key: 'fields', icon: FileText, color: '#4facfe', onClick: () => setActiveTab('modules') },
                             { label: 'Record Rules', key: 'recordRules', icon: ShieldCheck, color: '#a18cd1', onClick: () => setActiveTab('validation') },
-                            // { label: 'Automations', key: 'automations', icon: Workflow, color: '#ff9a9e', onClick: () => setActiveTab('automations') },
                             { label: 'Forms', key: 'forms', icon: FileText, color: '#f5576c', onClick: () => navigate('/forms') },
                           ].map((item) => {
                             const Icon = item.icon;
@@ -1266,7 +1242,6 @@ function Setup() {
               {activeTab === 'company' && <CompanyInfo />}
               {activeTab === 'general' && <CompanyInfo />}
               {activeTab === 'validation' && <ValidationRulesPage />}
-              {activeTab === 'automations' && <FlowAutomations />}
             </main>
           </div>
         </div>

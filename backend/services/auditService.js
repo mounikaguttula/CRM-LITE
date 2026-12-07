@@ -186,8 +186,13 @@ const endSession = async ({ organization_id, user_id, reason = 'LOGOUT', logout_
 
         if (sessionRow) {
             const currentDetails = sessionRow.details || {};
-            const effectiveEventType = (reason === 'SESSION_EXPIRED' || logout_reason === 'IDLE_TIMEOUT') ? 'SESSION_EXPIRED' : 'LOGOUT';
-            const effectiveReason = logout_reason || (effectiveEventType === 'SESSION_EXPIRED' ? 'IDLE_TIMEOUT' : 'LOGOUT');
+            const effectiveEventType =
+                reason === 'PASSWORD_RESET'
+                    ? 'PASSWORD_RESET'
+                    : (reason === 'SESSION_EXPIRED' || logout_reason === 'IDLE_TIMEOUT')
+                        ? 'SESSION_EXPIRED'
+                        : 'LOGOUT';
+            const effectiveReason = logout_reason || effectiveEventType;
             const nowIso = new Date().toISOString();
 
             const updatedDetails = {
@@ -202,12 +207,61 @@ const endSession = async ({ organization_id, user_id, reason = 'LOGOUT', logout_
                     event_type: effectiveEventType,
                     details: updatedDetails
                 })
-                .eq('id', sessionRow.id);
+                .eq('organization_id', organization_id)
+                .eq('user_id', user_id)
+                .eq('event_type', 'LOGIN');
 
             console.log(`✅ [AUDIT SESSION ENDED] User: ${user_id} | Event: ${effectiveEventType} | Reason: ${effectiveReason}`);
         }
     } catch (err) {
         console.error('❌ endSession exception:', err.message);
+    }
+};
+
+
+/**
+ * Revoke all active LOGIN sessions for a user (e.g. on password reset/change).
+ */
+const revokeUserSessions = async ({ organization_id = null, user_id, reason = 'PASSWORD_RESET' }) => {
+    try {
+        if (!user_id) return;
+        const client = getClient();
+        const nowIso = new Date().toISOString();
+
+        let query = client
+            .from('audit_logs')
+            .update({
+                event_type: reason,
+                details: {
+                    logout_reason: reason,
+                    logged_out_at: nowIso,
+                },
+            })
+            .eq('user_id', user_id)
+            .eq('event_type', 'LOGIN');
+
+        if (organization_id) {
+            query = query.eq('organization_id', organization_id);
+        }
+
+        const { data: updatedRows, error } = await query.select('id');
+
+        if (error) {
+            console.error('❌ revokeUserSessions error:', error.message);
+        } else if ((!updatedRows || updatedRows.length === 0) && organization_id) {
+            // Record a revocation marker so any pre-existing token fails closed
+            await client.from('audit_logs').insert([{
+                organization_id,
+                user_id,
+                event_type: reason,
+                details: { logout_reason: reason, logged_out_at: nowIso },
+                created_at: nowIso,
+            }]);
+        }
+
+        console.log(`✅ [AUDIT SESSIONS REVOKED] User: ${user_id} | Reason: ${reason}`);
+    } catch (err) {
+        console.error('❌ revokeUserSessions exception:', err.message);
     }
 };
 
@@ -278,6 +332,7 @@ module.exports = {
     logUserActivity,
     logSetupActivity,
     endSession,
+    revokeUserSessions,
     logAuditEvent: startSession, // Backward compatibility
 };
 

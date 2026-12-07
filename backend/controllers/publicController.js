@@ -1,5 +1,8 @@
 const objectService = require('../services/objectService');
 const supabase = require('../config/supabase');
+const { supabaseAdmin } = require('../config/supabase');
+const dbClient = supabaseAdmin || supabase;
+const campaignController = require('./campaignController');
 
 /**
  * Public Controller (No authentication required)
@@ -16,6 +19,7 @@ const publicController = {
       const {
         org_id,
         campaign_id,
+        sig: bodySig,
         name,
         email,
         phone,
@@ -23,9 +27,10 @@ const publicController = {
         title,
         description
       } = req.body || {};
+      const sig = bodySig || req.query?.sig;
 
-      if (!org_id) {
-        return res.status(400).json({ message: 'Organization ID is required.' });
+      if (!campaign_id || !org_id || !sig || !campaignController.verifyCampaignToken(campaign_id, org_id, sig)) {
+        return res.status(403).json({ message: 'Invalid or missing campaign signature.' });
       }
       if (!name || !name.trim()) {
         return res.status(400).json({ message: 'Full name is required.' });
@@ -58,7 +63,10 @@ const publicController = {
       // 2. Update Campaign status and tracking array in universal_table if campaign_id is provided
       if (campaign_id) {
         try {
-          let query = supabase.from('universal_table').select('*');
+          let query = dbClient
+            .from('universal_table')
+            .select('*')
+            .eq('organization_id', org_id);
           if (campaign_id.includes('-')) {
             query = query.eq('id', campaign_id);
           } else {
@@ -94,7 +102,7 @@ const publicController = {
               return st.includes('open') || st.includes('submit') || st.includes('form');
             }).length;
 
-            await supabase
+            await dbClient
               .from('universal_table')
               .update({
                 status: 'Form Submitted',
@@ -108,7 +116,8 @@ const publicController = {
                 },
                 updated_at: new Date().toISOString(),
               })
-              .eq('id', campaign.id);
+              .eq('id', campaign.id)
+              .eq('organization_id', org_id);
 
             console.log(`[Public Form] Successfully updated campaign '${campaign.name}' tracking to 'Form Submitted' for ${targetEmail}`);
           }

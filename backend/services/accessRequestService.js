@@ -2,12 +2,14 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { supabaseAdmin } = require('../config/supabase');
 const emailService = require('./emailService');
+const metadataService = require('./metadataService');
 
 // Helper to validate UUID format
 const isUuid = (val) => Boolean(val && typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 
 // Table name must match what's actually in Supabase (lowercase, unquoted)
 const ORG_TABLE = 'organization';
+const ACTION_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 const accessRequestService = {
   /**
@@ -98,8 +100,10 @@ const accessRequestService = {
       passwordHash = await bcrypt.hash(password, salt);
     }
 
-    // 4. Generate action token and insert request into Supabase
+    // 4. Generate action token with explicit 7-day issuance/expiration timestamps and insert request
     const actionToken = crypto.randomBytes(24).toString('hex');
+    const issuedAt = new Date();
+    const expiresAt = new Date(issuedAt.getTime() + ACTION_TOKEN_TTL_MS);
 
     const requestPayload = {
       organization_id: resolvedOrgId,
@@ -111,6 +115,8 @@ const accessRequestService = {
       reason: reason || null,
       status: 'pending',
       action_token: actionToken,
+      action_token_issued_at: issuedAt.toISOString(),
+      action_token_expires_at: expiresAt.toISOString(),
     };
 
     const { data: requestRow, error: insertErr } = await supabaseAdmin
@@ -195,36 +201,22 @@ const accessRequestService = {
   },
 
   /**
-   * Approve an Access Request: Inserts new active record into 'users' table ONLY upon admin approval.
+   * Internal helper: Finalize approval for a verified access_requests row.
+   * Derives the new user's organization strictly from requestObj.organization_id.
    */
-  approveAccessRequest: async (requestId, adminUser) => {
-    if (!requestId) {
-      throw { statusCode: 400, message: 'Access Request ID is required.' };
-    }
-
-    // 1. Retrieve request from Supabase
-    const { data: requestObj, error: fetchErr } = await supabaseAdmin
-      .from('access_requests')
-      .select('*')
-      .eq('id', requestId)
-      .maybeSingle();
-
-    if (fetchErr || !requestObj) {
-      throw { statusCode: 404, message: 'Access request not found or expired.' };
-    }
-
+  _finalizeApproval: async (requestObj, approvedBy) => {
     if (requestObj.status === 'approved') {
       throw { statusCode: 400, message: 'This access request has already been approved.' };
     }
 
-    // 2. Fetch Organization details for notification
+    // 1. Fetch Organization details for notification
     const { data: org } = await supabaseAdmin
       .from(ORG_TABLE)
       .select('id, organization_name')
       .eq('id', requestObj.organization_id)
       .maybeSingle();
 
-    // 3. Create or activate User in database 'users' table
+    // 2. Create or activate User in database 'users' table strictly within requestObj.organization_id
     const { data: existingUser } = await supabaseAdmin
       .from('users')
       .select('id, status')
@@ -264,32 +256,43 @@ const accessRequestService = {
       const { error: updateStatusErr } = await supabaseAdmin
         .from('users')
         .update(updatePayload)
-        .eq('id', existingUser.id);
+        .eq('id', existingUser.id)
+        .eq('organization_id', requestObj.organization_id);
 
       if (updateStatusErr) {
         throw { statusCode: 400, message: `Failed to update user status in database: ${updateStatusErr.message}` };
       }
     }
 
-    // 4. Update access request status in Supabase
+    // 3. Update access request status in Supabase scoped to requestObj.organization_id and pending status
     const now = new Date().toISOString();
     const { data: updatedRequest, error: updateErr } = await supabaseAdmin
       .from('access_requests')
       .update({
         status: 'approved',
-        approved_by: adminUser?.id || 'EMAIL_ACTION_LINK',
+        approved_by: approvedBy,
         approved_at: now,
         updated_at: now,
       })
-      .eq('id', requestId)
+      .eq('id', requestObj.id)
+      .eq('organization_id', requestObj.organization_id)
+      .eq('status', 'pending')
       .select()
-      .single();
+      .maybeSingle();
 
     if (updateErr) {
       throw { statusCode: 500, message: `Failed to update access request status: ${updateErr.message}` };
     }
 
-    // 5. Send Approval Notification Email
+    if (!updatedRequest) {
+      return {
+        ...requestObj,
+        alreadyProcessed: true,
+        previousStatus: requestObj.status !== 'pending' ? requestObj.status : 'approved',
+      };
+    }
+
+    // 4. Send Approval Notification Email
     emailService.sendAccessRequestApprovedEmail(
       requestObj.email,
       requestObj.first_name,
@@ -300,32 +303,15 @@ const accessRequestService = {
   },
 
   /**
-   * Reject an Access Request (Updates status in Supabase)
+   * Internal helper: Finalize rejection for a verified access_requests row.
    */
-  rejectAccessRequest: async (requestId, adminUser, reviewReason) => {
-    if (!requestId) {
-      throw { statusCode: 400, message: 'Access Request ID is required.' };
-    }
-
-    // 1. Retrieve request from Supabase
-    const { data: requestObj, error: fetchErr } = await supabaseAdmin
-      .from('access_requests')
-      .select('*')
-      .eq('id', requestId)
-      .maybeSingle();
-
-    if (fetchErr || !requestObj) {
-      throw { statusCode: 404, message: 'Access request not found or expired.' };
-    }
-
-    // 2. Fetch Organization details for notification
+  _finalizeRejection: async (requestObj, reviewReason) => {
     const { data: org } = await supabaseAdmin
       .from(ORG_TABLE)
       .select('id, organization_name')
       .eq('id', requestObj.organization_id)
       .maybeSingle();
 
-    // 3. Update access request status in Supabase
     const now = new Date().toISOString();
     const { data: updatedRequest, error: updateErr } = await supabaseAdmin
       .from('access_requests')
@@ -335,15 +321,24 @@ const accessRequestService = {
         rejected_at: now,
         updated_at: now,
       })
-      .eq('id', requestId)
+      .eq('id', requestObj.id)
+      .eq('organization_id', requestObj.organization_id)
+      .eq('status', 'pending')
       .select()
-      .single();
+      .maybeSingle();
 
     if (updateErr) {
       throw { statusCode: 500, message: `Failed to update access request status: ${updateErr.message}` };
     }
 
-    // 4. Send Rejection Notification Email
+    if (!updatedRequest) {
+      return {
+        ...requestObj,
+        alreadyProcessed: true,
+        previousStatus: requestObj.status !== 'pending' ? requestObj.status : 'rejected',
+      };
+    }
+
     emailService.sendAccessRequestRejectedEmail(
       requestObj.email,
       requestObj.first_name,
@@ -355,12 +350,70 @@ const accessRequestService = {
   },
 
   /**
-   * Handle One-Click Email Approval/Rejection Token Action
-   * Looks up the request by action_token from Supabase — survives server restarts.
+   * Approve an Access Request (Authenticated Admin Only, strictly tenant-scoped).
    */
-  handleActionToken: async (token, action) => {
+  approveAccessRequest: async (requestId, adminUser) => {
+    if (!requestId) {
+      throw { statusCode: 400, message: 'Access Request ID is required.' };
+    }
+    if (!adminUser?.id || !adminUser?.organization_id) {
+      throw { statusCode: 401, message: 'Unauthorized: Administrator organization context is required.' };
+    }
+
+    await metadataService.checkAdminPermission(adminUser);
+
+    const { data: requestObj, error: fetchErr } = await supabaseAdmin
+      .from('access_requests')
+      .select('*')
+      .eq('id', requestId)
+      .eq('organization_id', adminUser.organization_id)
+      .maybeSingle();
+
+    if (fetchErr || !requestObj) {
+      throw { statusCode: 404, message: 'Access request not found in your organization.' };
+    }
+
+    return accessRequestService._finalizeApproval(requestObj, adminUser.id);
+  },
+
+  /**
+   * Reject an Access Request (Authenticated Admin Only, strictly tenant-scoped).
+   */
+  rejectAccessRequest: async (requestId, adminUser, reviewReason) => {
+    if (!requestId) {
+      throw { statusCode: 400, message: 'Access Request ID is required.' };
+    }
+    if (!adminUser?.id || !adminUser?.organization_id) {
+      throw { statusCode: 401, message: 'Unauthorized: Administrator organization context is required.' };
+    }
+
+    await metadataService.checkAdminPermission(adminUser);
+
+    const { data: requestObj, error: fetchErr } = await supabaseAdmin
+      .from('access_requests')
+      .select('*')
+      .eq('id', requestId)
+      .eq('organization_id', adminUser.organization_id)
+      .maybeSingle();
+
+    if (fetchErr || !requestObj) {
+      throw { statusCode: 404, message: 'Access request not found in your organization.' };
+    }
+
+    return accessRequestService._finalizeRejection(requestObj, reviewReason);
+  },
+
+  /**
+   * Handle One-Click Email Approval/Rejection Token Action
+   * Authorized via the cryptographically random DB-persisted action_token (never simulates an admin user).
+   * Enforces 7-day expiration from token issuance, single-use, and pending status.
+   */
+  handleActionToken: async (token, action, nowMs = Date.now()) => {
     if (!token) {
       throw { statusCode: 400, message: 'Action token is required.' };
+    }
+    if (action !== 'approve' && action !== 'reject') {
+      throw { statusCode: 400, message: 'Invalid action parameter. Must be "approve" or "reject".' };
     }
 
     // Lookup request by action_token in Supabase DB
@@ -387,13 +440,28 @@ const accessRequestService = {
       };
     }
 
-    if (action === 'approve') {
-      return accessRequestService.approveAccessRequest(targetRequest.id, { id: 'EMAIL_ACTION_LINK', name: 'Email Action Token' });
-    } else if (action === 'reject') {
-      return accessRequestService.rejectAccessRequest(targetRequest.id, { id: 'EMAIL_ACTION_LINK', name: 'Email Action Token' }, 'Rejected via email action link.');
-    } else {
-      throw { statusCode: 400, message: 'Invalid action parameter. Must be "approve" or "reject".' };
+    // Enforce 7-day expiration measured from token issuance
+    let expiresAtMs = NaN;
+    if (targetRequest.action_token_expires_at) {
+      expiresAtMs = Date.parse(targetRequest.action_token_expires_at);
+    } else if (targetRequest.action_token_issued_at) {
+      expiresAtMs = Date.parse(targetRequest.action_token_issued_at) + ACTION_TOKEN_TTL_MS;
+    } else if (targetRequest.created_at) {
+      expiresAtMs = Date.parse(targetRequest.created_at) + ACTION_TOKEN_TTL_MS;
     }
+
+    if (!Number.isFinite(expiresAtMs) || nowMs >= expiresAtMs) {
+      throw {
+        statusCode: 401,
+        code: 'ACTION_TOKEN_EXPIRED',
+        message: 'This action link has expired. Please review the access request from the Admin dashboard.',
+      };
+    }
+
+    if (action === 'approve') {
+      return accessRequestService._finalizeApproval(targetRequest, 'EMAIL_ACTION_LINK');
+    }
+    return accessRequestService._finalizeRejection(targetRequest, 'Rejected via email action link.');
   },
 };
 

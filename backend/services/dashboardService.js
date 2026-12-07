@@ -229,7 +229,44 @@ const dashboardService = {
     const dealsMOM = calcMOMDelta(userDeals);
     const openDealsMOM = calcMOMDelta(userDeals, isDealOpen);
     const activeLeadsMOM = calcMOMDelta(userLeads, isLeadActive);
-    const winRateMOM = { deltaStr: calculatedWinRate > 0 ? '+3.7%' : '0.0%', isUp: calculatedWinRate >= 0 };
+
+    const calcWinRateMOM = () => {
+      let curWon = 0;
+      let curClosed = 0;
+      let prevWon = 0;
+      let prevClosed = 0;
+
+      const tallyClosed = (deal, isWon) => {
+        const ms = getUpdatedMs(deal) || getCreatedMs(deal);
+        if (!ms) return;
+        const ageMs = now - ms;
+        if (ageMs <= thirtyDaysMs) {
+          curClosed += 1;
+          if (isWon) curWon += 1;
+        } else if (ageMs > thirtyDaysMs && ageMs <= sixtyDaysMs) {
+          prevClosed += 1;
+          if (isWon) prevWon += 1;
+        }
+      };
+
+      userClosedWonDeals.forEach((d) => tallyClosed(d, true));
+      userClosedLostDeals.forEach((d) => tallyClosed(d, false));
+
+      if (prevClosed === 0 || curClosed === 0) {
+        return { deltaStr: null, isUp: null };
+      }
+
+      const curRate = (curWon / curClosed) * 100;
+      const prevRate = (prevWon / prevClosed) * 100;
+      const diff = curRate - prevRate;
+      const isUp = diff >= 0;
+      return {
+        deltaStr: `${isUp ? '+' : ''}${diff.toFixed(1)}%`,
+        isUp,
+      };
+    };
+
+    const winRateMOM = calcWinRateMOM();
 
     // 4. 30-Day Daily Aggregated Revenue Chart
     const generate30DayChartData = () => {
