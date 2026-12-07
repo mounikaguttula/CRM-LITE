@@ -2,9 +2,8 @@ const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middleware/auth');
 const supabase = require('../config/supabase');
-
-// Protect all company routes
-router.use(authMiddleware);
+const { supabaseAdmin } = require('../config/supabase');
+const dbClient = supabaseAdmin || supabase;
 
 /**
  * GET /company
@@ -22,7 +21,7 @@ const getCompany = async (req, res) => {
       return res.status(400).json({ message: 'No organization ID found on user account.' });
     }
 
-    const { data: org, error } = await supabase
+    const { data: org, error } = await dbClient
       .from('organization')
       .select('id, organization_name, organization_code, subscription_plan, status, created_at, updated_at')
       .eq('id', orgId)
@@ -37,7 +36,7 @@ const getCompany = async (req, res) => {
     }
 
     // Fetch the first user in the org as "created by" (oldest created_at)
-    const { data: adminUser } = await supabase
+    const { data: adminUser } = await dbClient
       .from('users')
       .select('id, first_name, last_name, email')
       .eq('organization_id', orgId)
@@ -66,13 +65,16 @@ const getCompany = async (req, res) => {
 };
 
 const auditService = require('../services/auditService');
+const metadataService = require('../services/metadataService');
 
 const updateCompany = async (req, res) => {
   try {
+    await metadataService.checkAdminPermission(req.user);
+
     const orgId = req.user?.organization_id;
 
     if (!orgId) {
-      return res.status(400).json({ message: 'No organization ID found on user account.' });
+      return res.status(401).json({ message: 'No organization ID found on user account.' });
     }
 
     const { name, code } = req.body;
@@ -81,7 +83,7 @@ const updateCompany = async (req, res) => {
     if (name !== undefined && name.trim()) updatePayload.organization_name = name.trim();
     if (code !== undefined && code.trim()) updatePayload.organization_code = code.trim();
 
-    const { data: updated, error } = await supabase
+    const { data: updated, error } = await dbClient
       .from('organization')
       .update(updatePayload)
       .eq('id', orgId)
@@ -112,15 +114,17 @@ const updateCompany = async (req, res) => {
       updated_at:        updated.updated_at,
     });
   } catch (err) {
+    if (err?.statusCode === 401) return res.status(401).json({ statusCode: 401, error: 'Unauthorized', message: err.message });
+    if (err?.statusCode === 403) return res.status(403).json({ statusCode: 403, error: 'Forbidden', message: err.message });
     console.error('PUT /company error:', err);
-    return res.status(500).json({ message: err.message || 'Failed to update company information.' });
+    return res.status(err?.statusCode || 500).json({ message: err.message || 'Failed to update company information.' });
   }
 };
 
-router.get('/company', getCompany);
-router.get('/organization', getCompany);
-router.get('/organization/details', getCompany);
-router.put('/company', updateCompany);
-router.put('/organization', updateCompany);
+router.get('/company', authMiddleware, getCompany);
+router.get('/organization', authMiddleware, getCompany);
+router.get('/organization/details', authMiddleware, getCompany);
+router.put('/company', authMiddleware, updateCompany);
+router.put('/organization', authMiddleware, updateCompany);
 
 module.exports = router;

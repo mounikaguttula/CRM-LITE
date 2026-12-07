@@ -188,19 +188,28 @@ const getTransporter = () => {
   const pass = rawPass ? rawPass.replace(/\s+/g, '') : '';
 
   if (!host || !user || !pass) {
+    if (process.env.NODE_ENV === 'production') {
+      const err = new Error('Email provider is not configured in production (missing SENDGRID_API_KEY, RESEND_API_KEY, or SMTP credentials).');
+      err.statusCode = 503;
+      err.code = 'EMAIL_PROVIDER_UNCONFIGURED';
+      throw err;
+    }
     return {
       sendMail: async (opts) => {
-        console.log('✉️ [MOCK EMAIL] SMTP not configured. Suppressed:');
+        console.log('✉️ [MOCK EMAIL] SMTP not configured (non-production). Suppressed:');
         console.log(`   To: ${opts.to}  |  Subject: ${opts.subject}`);
         return { mock: true };
       },
     };
   }
 
+  const allowSelfSigned = process.env.SMTP_ALLOW_SELF_SIGNED === 'true' && process.env.NODE_ENV !== 'production';
+  const tlsConfig = allowSelfSigned ? { tls: { rejectUnauthorized: false } } : {};
+
   const isGmail = host.includes('gmail.com');
   const cfg = isGmail
-    ? { service: 'gmail', auth: { user, pass }, tls: { rejectUnauthorized: false } }
-    : { host, port, secure: port === 465 || process.env.SMTP_SECURE === 'true', auth: { user, pass }, tls: { rejectUnauthorized: false } };
+    ? { service: 'gmail', auth: { user, pass }, ...tlsConfig }
+    : { host, port, secure: port === 465 || process.env.SMTP_SECURE === 'true', auth: { user, pass }, ...tlsConfig };
   return nodemailer.createTransport(cfg);
 };
 
@@ -290,6 +299,7 @@ const emailService = {
             Authorization: `Bearer ${process.env.SENDGRID_API_KEY.trim()}`,
           },
           body: JSON.stringify(sgBody),
+          signal: AbortSignal.timeout(10000),
         });
 
         if (res.ok) {
@@ -345,6 +355,7 @@ const emailService = {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.RESEND_API_KEY}` },
           body: JSON.stringify(resendPayload),
+          signal: AbortSignal.timeout(10000),
         });
         const data = await res.json();
         if (res.ok) {
@@ -415,11 +426,7 @@ const emailService = {
     const dateStr = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
     const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
 
-    console.log('\n==================================================');
-    console.log(`📧 [ADMIN EMAIL] Sent to: ${adminEmail}`);
-    console.log(`🟢 APPROVE: ${approveUrl}`);
-    console.log(`🔴 REJECT : ${rejectUrl}`);
-    console.log('==================================================\n');
+    console.log(`📧 [ADMIN EMAIL] Dispatching access request notification to: ${adminEmail} (Org: ${orgName})`);
 
     const body = `
       <table width="100%" cellpadding="0" cellspacing="0" style="margin:16px 0 22px;border-collapse:collapse;">
@@ -536,10 +543,7 @@ const emailService = {
     const clientUrl = (process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/$/, '');
     const resetUrl = `${clientUrl}/login?resetToken=${token}`;
 
-    console.log('\n==================================================');
-    console.log(`📧 [PASSWORD RESET EMAIL] Sent to: ${toEmail}`);
-    console.log(`🟢 RESET LINK: ${resetUrl}`);
-    console.log('==================================================\n');
+    console.log(`📧 [PASSWORD RESET EMAIL] Dispatching reset email to: ${toEmail} (Org: ${orgName})`);
 
     const body = `
       ${badgeRow('badge-lock.svg')}
@@ -566,12 +570,9 @@ const emailService = {
 
   sendUserInviteEmail: async (toEmail, firstName, orgName, inviterName, token) => {
     const clientUrl = (process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/$/, '');
-    const setPasswordUrl = `${clientUrl}/login?resetToken=${token}`;
+    const setPasswordUrl = `${clientUrl}/login?inviteToken=${token}`;
 
-    console.log('\n==================================================');
-    console.log(`📧 [USER INVITE EMAIL] Sent to: ${toEmail}`);
-    console.log(`🟢 SET PASSWORD LINK: ${setPasswordUrl}`);
-    console.log('==================================================\n');
+    console.log(`📧 [USER INVITE EMAIL] Dispatching invitation email to: ${toEmail} (Org: ${orgName})`);
 
     const body = `
       ${badgeRow('badge-user-plus.svg')}

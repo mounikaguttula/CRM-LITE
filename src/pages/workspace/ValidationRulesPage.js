@@ -32,11 +32,12 @@ function ValidationRulesPage({ initialObject }) {
   const workspaceContext = useContext(WorkspaceContext);
   const objectTypes = workspaceContext?.objectTypes || {};
   const permissions = workspaceContext?.permissions || {};
+  const isAdmin = String(workspaceContext?.currentUser?.role || workspaceContext?.currentUser?.role_name || '').toLowerCase().includes('admin');
   const rulePerm = permissions['validation_rule'] || permissions['validation_rules'] || permissions['rule'] || permissions['rules'];
 
-  const canCreateRule = rulePerm ? rulePerm.canCreate !== false : true;
-  const canUpdateRule = rulePerm ? (rulePerm.canUpdate !== false && rulePerm.canEdit !== false) : true;
-  const canDeleteRule = rulePerm ? rulePerm.canDelete !== false : true;
+  const canCreateRule = rulePerm ? Boolean(rulePerm.canCreate || rulePerm.can_create) : isAdmin;
+  const canUpdateRule = rulePerm ? Boolean(rulePerm.canUpdate || rulePerm.can_update || rulePerm.canEdit) : isAdmin;
+  const canDeleteRule = rulePerm ? Boolean(rulePerm.canDelete || rulePerm.can_delete) : isAdmin;
 
   /* ── Page Mode: 'list' | 'builder' ── */
   const [viewMode, setViewMode] = useState('list');

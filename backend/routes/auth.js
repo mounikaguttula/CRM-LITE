@@ -13,6 +13,8 @@ router.post('/request-access', accessRequestController.createAccessRequest);
 router.get('/access-requests/action', accessRequestController.handleActionToken);
 router.post('/forgot-password', authController.forgotPassword);
 router.post('/verify-reset-token', authController.verifyResetToken);
+router.post('/verify-invite', authController.verifyInvite);
+router.post('/complete-invite', authController.completeInvite);
 
 // Protected routes
 router.get('/me', authMiddleware, authController.getMe);

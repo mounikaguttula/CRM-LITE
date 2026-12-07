@@ -2,6 +2,30 @@ const crypto = require('crypto');
 const objectService = require('../services/objectService');
 const emailService = require('../services/emailService');
 const supabase = require('../config/supabase');
+const { supabaseAdmin } = require('../config/supabase');
+const dbClient = supabaseAdmin || supabase;
+const { getJwtSecret } = require('../utils/jwt');
+
+const signCampaignToken = (campaignId, organizationId) => {
+  if (!campaignId || !organizationId) return '';
+  return crypto
+    .createHmac('sha256', getJwtSecret())
+    .update(`${campaignId}:${organizationId}`)
+    .digest('hex');
+};
+
+const verifyCampaignToken = (campaignId, organizationId, sig) => {
+  if (!campaignId || !organizationId || typeof sig !== 'string' || !sig) {
+    return false;
+  }
+  const expected = signCampaignToken(campaignId, organizationId);
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(sigBuf, expectedBuf);
+};
 
 // ─── Resolve Recipient Details (Contact Lookup or Email Parsing) ─────────────
 function resolveRecipientDetails(recipientEmail, matchedContact) {
@@ -101,7 +125,7 @@ const campaignController = {
       const organizationId = req.user?.organization_id;
 
       // 1. Resolve object_type_id for 'campaign'
-      const { data: defs } = await supabase
+      const { data: defs } = await dbClient
         .from('object_type_definitions')
         .select('id, api_name')
         .or(`organization_id.eq.${organizationId},organization_id.is.null`);
@@ -109,7 +133,7 @@ const campaignController = {
       const campaignDef = defs?.find((d) => d.api_name === 'campaign' || d.api_name === 'campaigns');
 
       // 2. Query universal_table strictly for campaign records
-      let query = supabase
+      let query = dbClient
         .from('universal_table')
         .select('*')
         .eq('organization_id', organizationId)
@@ -182,7 +206,7 @@ const campaignController = {
       // Look up existing contacts/leads to resolve recipient names accurately
       const contactMap = new Map();
       try {
-        const { data: matchedContacts } = await supabase
+        const { data: matchedContacts } = await dbClient
           .from('universal_table')
           .select('id, name, data')
           .eq('organization_id', organizationId)
@@ -209,7 +233,8 @@ const campaignController = {
         const matchedContact = contactMap.get(cleanRecipientEmail);
         const recipientDetails = resolveRecipientDetails(recipient, matchedContact);
 
-        const recipientFormLink = `${clientUrl}/public/campaign-form?campaign_id=${campaignId}&org_id=${organizationId}&email=${encodeURIComponent(recipient)}`;
+        const sig = signCampaignToken(campaignId, organizationId);
+        const recipientFormLink = `${clientUrl}/public/campaign-form?campaign_id=${campaignId}&org_id=${organizationId}&email=${encodeURIComponent(recipient)}&sig=${sig}`;
         
         const rawContent = (typeof html === 'string' && html.trim())
           ? html
@@ -231,7 +256,7 @@ const campaignController = {
           orgName: req.user?.organization_name,
         });
 
-        const trackingPixel = `<img src="${backendUrl}/api/public/track/open?campaign_id=${campaignId}&email=${encodeURIComponent(recipient)}" width="1" height="1" style="display:none;" />`;
+        const trackingPixel = `<img src="${backendUrl}/api/public/track/open?campaign_id=${campaignId}&org_id=${organizationId}&email=${encodeURIComponent(recipient)}&sig=${sig}" width="1" height="1" style="display:none;" />`;
         
         let finalHtml = emailHtml || '';
         if (typeof emailHtml === 'string' && emailHtml.includes('</body>')) {
@@ -326,7 +351,7 @@ const campaignController = {
 
       // Resolve valid object_type_id from object_type_definitions table to satisfy FK constraint
       let validObjectTypeId = null;
-      const { data: existingDefs } = await supabase
+      const { data: existingDefs } = await dbClient
         .from('object_type_definitions')
         .select('id, api_name')
         .or(`organization_id.eq.${organizationId},organization_id.is.null`);
@@ -336,7 +361,7 @@ const campaignController = {
         if (campaignDef) {
           validObjectTypeId = campaignDef.id;
         } else {
-          const { data: newDef } = await supabase
+          const { data: newDef } = await dbClient
             .from('object_type_definitions')
             .insert([{
               organization_id: organizationId,
@@ -366,7 +391,7 @@ const campaignController = {
         updated_at: new Date().toISOString(),
       };
 
-      const { data: row, error: insErr } = await supabase
+      const { data: row, error: insErr } = await dbClient
         .from('universal_table')
         .insert([newRow])
         .select()
@@ -420,7 +445,7 @@ const campaignController = {
       const { id } = req.params;
       const organizationId = req.user?.organization_id;
 
-      const { error } = await supabase
+      const { error } = await dbClient
         .from('universal_table')
         .update({ is_deleted: true, updated_at: new Date().toISOString() })
         .eq('id', id)
@@ -447,7 +472,7 @@ const campaignController = {
       const { id } = req.params;
       const organizationId = req.user?.organization_id;
 
-      const { data: row } = await supabase
+      const { data: row } = await dbClient
         .from('universal_table')
         .select('*')
         .eq('id', id)
@@ -479,12 +504,17 @@ const campaignController = {
   trackOpen: async (req, res, next) => {
     try {
       const campaign_id = req.query.campaign_id;
+      const org_id = req.query.org_id;
+      const sig = req.query.sig;
       const email = req.query.email;
       console.log(`[Tracking Pixel] Open ping for campaign_id=${campaign_id}, email=${email}`);
 
-      if (campaign_id) {
-        // Query campaign row safely by ID or form_url
-        let query = supabase.from('universal_table').select('*');
+      if (campaign_id && org_id && verifyCampaignToken(campaign_id, org_id, sig)) {
+        // Query campaign row safely by ID or form_url, scoped to org_id
+        let query = dbClient
+          .from('universal_table')
+          .select('*')
+          .eq('organization_id', org_id);
         if (campaign_id.includes('-')) {
           query = query.eq('id', campaign_id);
         } else {
@@ -525,7 +555,7 @@ const campaignController = {
           const currentCampStatus = String(campaign.status || '').toLowerCase();
           const newStatus = currentCampStatus.includes('submit') ? 'Form Submitted' : 'Opened';
 
-          await supabase
+          await dbClient
             .from('universal_table')
             .update({
               status: newStatus,
@@ -537,7 +567,8 @@ const campaignController = {
               },
               updated_at: new Date().toISOString(),
             })
-            .eq('id', campaign.id);
+            .eq('id', campaign.id)
+            .eq('organization_id', org_id);
 
           console.log(`[Tracking Pixel] Updated campaign '${campaign.name}' status to '${newStatus}', opened_count=${openedCount}`);
         }
@@ -558,5 +589,8 @@ const campaignController = {
     }
   },
 };
+
+campaignController.signCampaignToken = signCampaignToken;
+campaignController.verifyCampaignToken = verifyCampaignToken;
 
 module.exports = campaignController;

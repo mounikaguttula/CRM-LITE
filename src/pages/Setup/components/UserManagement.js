@@ -253,6 +253,8 @@ function UserManagement() {
   const [deleteError, setDeleteError] = useState(null);
   const [inviteError, setInviteError] = useState(null);
   const [editError, setEditError] = useState(null);
+  const [resendingUserId, setResendingUserId] = useState(null);
+  const [resendError, setResendError] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
 
   useEffect(() => {
@@ -403,12 +405,31 @@ function UserManagement() {
       setUsers((prev) => [...prev, normalizedCreated]);
       setShowModal(false);
       setNewUser({ name: '', email: '', role_id: '' });
-      setToastMessage(`User "${normalizedCreated.name}" invited successfully!`);
-      setTimeout(() => setToastMessage(null), 3500);
+      if (created.email_sent === false) {
+        setToastMessage(`User "${normalizedCreated.name}" was created, but the invitation email failed to send. Use "Resend Invite" to retry.`);
+      } else {
+        setToastMessage(`User "${normalizedCreated.name}" invited successfully!`);
+      }
+      setTimeout(() => setToastMessage(null), 5000);
     } catch (err) {
       setInviteError(err.message || 'Failed to invite user');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResendInvite = async (u) => {
+    if (resendingUserId) return;
+    setResendingUserId(u.id);
+    setResendError(null);
+    try {
+      await apiPost(`/users/${u.id}/resend-invite`, {});
+      setToastMessage(`Invitation email resent to "${u.email}".`);
+      setTimeout(() => setToastMessage(null), 3500);
+    } catch (err) {
+      setResendError(err.message || `Failed to resend invitation to "${u.email}".`);
+    } finally {
+      setResendingUserId(null);
     }
   };
 
@@ -440,6 +461,26 @@ function UserManagement() {
       </div>
 
       <div className="glass" style={{ padding: '8px', overflow: 'hidden' }}>
+        {resendError && (
+          <div style={{
+            margin: '12px 16px 0', padding: '10px 14px', borderRadius: 10,
+            background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b',
+            fontSize: '0.82rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+              <span>{resendError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setResendError(null)}
+              style={{ background: 'none', border: 'none', color: '#991b1b', cursor: 'pointer', padding: 2 }}
+              aria-label="Dismiss error"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--panel-border)' }}>
           <div style={{ position: 'relative', width: '280px' }}>
             <Search size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-faint)' }} />
@@ -510,6 +551,23 @@ function UserManagement() {
                       <td style={{ padding: '12px 16px', textAlign: 'right' }}>
                         {userRank < 4 ? (
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 12 }}>
+                            {String(u.status || '').toLowerCase() === 'invited' && (
+                              <button
+                                onClick={() => handleResendInvite(u)}
+                                disabled={resendingUserId === u.id}
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  color: resendingUserId === u.id ? '#94a3b8' : '#0ea5e9',
+                                  fontSize: 12.5,
+                                  fontWeight: 600,
+                                  cursor: resendingUserId === u.id ? 'not-allowed' : 'pointer',
+                                  opacity: resendingUserId === u.id ? 0.7 : 1,
+                                }}
+                              >
+                                {resendingUserId === u.id ? 'Sending...' : 'Resend Invite'}
+                              </button>
+                            )}
                             <button
                               onClick={() => handleEditClick(u)}
                               style={{ background: 'none', border: 'none', color: '#6366f1', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}

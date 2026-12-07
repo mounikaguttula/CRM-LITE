@@ -164,14 +164,14 @@ function DataTypeIcon({ type }) {
    Main ObjectDetail Component
    ────────────────────────────────────────────── */
 function ObjectDetail({ objectKey, onBack }) {
-  const { permissions } = useWorkspace();
+  const { permissions, currentUser } = useWorkspace();
+  const isAdmin = String(currentUser?.role || currentUser?.role_name || '').toLowerCase().includes('admin');
   const fieldDefPerm = permissions ? (permissions['object_field'] || permissions['field'] || permissions['custom_field']) : null;
   const objDefPerm = permissions ? (permissions['object_definition'] || permissions['object'] || permissions['custom_module'] || permissions['module']) : null;
 
-  const canCreateField = fieldDefPerm ? fieldDefPerm.canCreate !== false : true;
-  const canUpdateModule = objDefPerm ? (objDefPerm.canUpdate !== false && objDefPerm.canEdit !== false) : true;
-  const canUpdateField = fieldDefPerm ? (fieldDefPerm.canUpdate !== false && fieldDefPerm.canEdit !== false) : true;
-  const canDeleteField = fieldDefPerm ? fieldDefPerm.canDelete !== false : true;
+  const canCreateField = fieldDefPerm ? Boolean(fieldDefPerm.canCreate || fieldDefPerm.can_create) : isAdmin;
+  const canUpdateField = fieldDefPerm ? Boolean(fieldDefPerm.canUpdate || fieldDefPerm.can_update || fieldDefPerm.canEdit) : isAdmin;
+  const canDeleteField = fieldDefPerm ? Boolean(fieldDefPerm.canDelete || fieldDefPerm.can_delete) : isAdmin;
 
   const [activeTab, setActiveTab] = useState('details');
   const [objectDef, setObjectDef] = useState(null);
@@ -179,7 +179,6 @@ function ObjectDetail({ objectKey, onBack }) {
   const [loading, setLoading] = useState(true);
   const [fieldsLoading, setFieldsLoading] = useState(false);
   const [showAddField, setShowAddField] = useState(false);
-  const [showEditModal, setShowEditModal] = useState(false);
   const [editModalField, setEditModalField] = useState(null);
   const [deleteLoading, setDeleteLoading] = useState(null);
   const [toast, setToast] = useState(null);
@@ -489,31 +488,6 @@ function ObjectDetail({ objectKey, onBack }) {
 
         {/* Right Side: Inline Action Buttons */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {/* Edit Object Button (If custom and permitted) */}
-          {isCustom && canUpdateModule && (
-            <button
-              type="button"
-              onClick={() => setShowEditModal(true)}
-              style={{
-                display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 14px',
-                borderRadius: '8px', border: 'none', cursor: 'pointer',
-                fontSize: '0.84rem', fontWeight: 600, color: '#ffffff',
-                background: '#06b6d4',
-                boxShadow: '0 1px 2px rgba(6, 182, 212, 0.1)',
-                transition: 'all 0.15s ease',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = '#0891b2';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = '#06b6d4';
-              }}
-            >
-              <Pencil size={14} />
-              <span>Edit</span>
-            </button>
-          )}
-
           {/* Back Button */}
           <button
             type="button"
@@ -570,114 +544,7 @@ function ObjectDetail({ objectKey, onBack }) {
         <PageLayoutsTab objectKey={objectKey} displayName={displayName} fields={fields} showToast={showToast} />
       )}
 
-
-      {/* ── Edit Custom Object Modal ── */}
-      {showEditModal && createPortal(
-        <div
-          style={{
-            position: 'fixed', inset: 0, zIndex: 99999,
-            background: 'rgba(15,19,48,0.55)', backdropFilter: 'blur(8px)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            padding: '24px 16px', animation: 'fadeIn 0.2s ease',
-          }}
-          onClick={() => setShowEditModal(false)}
-        >
-          <div
-            style={{
-              width: '100%', maxWidth: 460, borderRadius: 14, padding: '22px 26px',
-              background: '#ffffff', boxShadow: '0 24px 60px -12px rgba(15,19,48,0.25)',
-              position: 'relative', animation: 'slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              onClick={() => setShowEditModal(false)}
-              style={{
-                position: 'absolute', top: 14, right: 14, width: 26, height: 26,
-                borderRadius: 6, border: 'none', background: '#f1f5f9', color: '#64748b',
-                cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
-              }}
-            >
-              <X size={14} />
-            </button>
-
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-              <div style={{ width: 36, height: 36, borderRadius: 9, background: 'rgba(168,85,247,0.1)', color: '#a855f7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <Settings size={17} />
-              </div>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#1c2033' }}>
-                  Edit {displayName}
-                </h3>
-                <span className="font-mono" style={{ fontSize: '0.7rem', color: '#8990ac' }}>{objectDef?.api_name || objectKey}</span>
-              </div>
-            </div>
-
-
-            <form onSubmit={async (e) => {
-              e.preventDefault();
-              setShowEditModal(false);
-              showToast('success', 'Custom module updated successfully.');
-            }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: '#1c2033', marginBottom: 4 }}>
-                    Module Display Name
-                  </label>
-                  <input
-                    type="text"
-                    defaultValue={displayName}
-                    style={{
-                      width: '100%', padding: '8px 10px', borderRadius: 7,
-                      border: '1px solid #cbd5e1', fontSize: '0.84rem', color: '#1c2033', outline: 'none',
-                    }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: '#1c2033', marginBottom: 4 }}>
-                    Description
-                  </label>
-                  <textarea
-                    rows={2}
-                    defaultValue={objectDef?.description || ''}
-                    placeholder="Briefly describe what this custom module tracks..."
-                    style={{
-                      width: '100%', padding: '8px 10px', borderRadius: 7,
-                      border: '1px solid #cbd5e1', fontSize: '0.82rem', color: '#1c2033', outline: 'none', resize: 'vertical',
-                    }}
-                  />
-                </div>
-              </div>
-
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-                <button
-                  type="button"
-                  onClick={() => setShowEditModal(false)}
-                  style={{
-                    padding: '7px 14px', borderRadius: 7, border: '1px solid #cbd5e1',
-                    background: 'transparent', color: '#475569', fontSize: '0.8rem',
-                    fontWeight: 600, cursor: 'pointer',
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="orbit-btn-primary"
-                  style={{
-                    padding: '7px 16px', borderRadius: 7, fontSize: '0.8rem', fontWeight: 700,
-                  }}
-                >
-                  Save Changes
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>,
-        document.body
-      )}
+      {/* ── Edit Field Modal ── */}
 
 
       {/* ── Add Field Modal ── */}

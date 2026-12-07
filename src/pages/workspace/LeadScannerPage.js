@@ -34,7 +34,7 @@ const inputStyle = {
   transition: 'all 0.18s ease',
 };
 
-const RECAPTCHA_SITE_KEY = '6LdcTZ8sAAAAAFSa0nodDG0cRSYVSagjkhcL5Lzh';
+const RECAPTCHA_SITE_KEY = process.env.REACT_APP_RECAPTCHA_SITE_KEY || '6LdcTZ8sAAAAAFSa0nodDG0cRSYVSagjkhcL5Lzh';
 
 function LeadScannerPage() {
   const navigate = useNavigate();

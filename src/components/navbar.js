@@ -99,7 +99,6 @@ function Navbar({ onMenuToggle }) {
       if (tab === 'roles')   return ['Roles & Permissions', 'Configure security roles and policies.'];
       if (tab === 'modules') return ['Module Manager', 'Customize objects, fields, and schemas.'];
       if (tab === 'validation') return ['Record Rules', 'Configure field-level data policies.'];
-      if (tab === 'automations') return ['Flow Automations', 'Automate business workflows.'];
       return ['Setup & Administration', 'Configure your CRM platform.'];
     }
     if (path.includes('/dashboard'))         return ["Dashboard", "Welcome back — here's how the business is performing today."];

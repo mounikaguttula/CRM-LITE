@@ -1,5 +1,7 @@
 const metadataService = require('../services/metadataService');
 const supabase = require('../config/supabase');
+const { supabaseAdmin } = require('../config/supabase');
+const dbClient = supabaseAdmin || supabase;
 
 const isUuid = (val) =>
   Boolean(val && typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim()));
@@ -154,7 +156,7 @@ exports.resolveRelationships = async (req, res) => {
       let userRows;
       try {
         userRows = await fetchAll(() =>
-          supabase.from(USERS_TABLE).select('*').eq('organization_id', organizationId)
+          dbClient.from(USERS_TABLE).select('*').eq('organization_id', organizationId)
         );
       } catch (err) {
         console.error('[importController] user lookup failed:', err.message);
@@ -218,7 +220,7 @@ const isPlaceholder = (val) => {
         // Query universal_table for valid Uuids to differentiate between 'not found', 'wrong org', 'wrong object type'
         const rows = [];
         for (let i = 0; i < validUuids.length; i += 200) {
-          const { data, error } = await supabase
+          const { data, error } = await dbClient
             .from('universal_table')
             .select('id, organization_id, object_type_id, name, data, is_deleted')
             .in('id', validUuids.slice(i, i + 200));
@@ -248,7 +250,7 @@ const isPlaceholder = (val) => {
     let rows;
     try {
       rows = await fetchAll(() =>
-        supabase
+        dbClient
           .from('universal_table')
           .select('id, name, data, status')
           .eq('object_type_id', targetDef.id)

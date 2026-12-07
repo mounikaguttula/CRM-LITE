@@ -280,17 +280,38 @@ function formatLookupValue(fieldName, val, record, currentUser, organization, co
 function formatDateValue(val, isDateTime = null) {
   if (!val) return '—';
   const str = String(val).trim();
+
+  // Preserve calendar date for date-only values (YYYY-MM-DD) without local-timezone day shift
+  const dateOnlyMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnlyMatch && isDateTime !== true) {
+    const [, y, m, d] = dateOnlyMatch;
+    const utcDate = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
+    if (!isNaN(utcDate.getTime())) {
+      return utcDate.toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        timeZone: 'UTC',
+      });
+    }
+  }
+
   if (str.includes('T') || str.includes('-') || !isNaN(Date.parse(str))) {
     try {
       const d = new Date(str);
       if (!isNaN(d.getTime())) {
-        const datePart = d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
         const hasTime = isDateTime === true || (isDateTime === null && (str.includes('T') || str.includes(':')));
         if (hasTime && isDateTime !== false) {
+          const datePart = d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
           const timePart = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
           return `${datePart}, ${timePart}`;
         }
-        return datePart;
+        return d.toLocaleDateString('en-US', {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+          timeZone: isDateTime === false ? 'UTC' : undefined,
+        });
       }
     } catch (e) { }
   }
@@ -930,13 +951,6 @@ function StageProgress({ record, meta, objectTypeId, recordId, onRecordUpdated, 
       )}
     </div>
   );
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   SegmentMembersSection (Retired - Segment module manages definitions)
-   ═══════════════════════════════════════════════════════════════ */
-function SegmentMembersSection() {
-  return null;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -2437,7 +2451,6 @@ function DetailPage({ recordId: propRecordId, objectTypeId: propObjectTypeId, on
       fNameLower === 'company_id' ||
       fNameLower === 'parent_id' ||
       (f.lookup_target_object_type_id && (
-        f.lookup_target_object_type_id === '801c5da3-eac8-4df8-bb2c-eed278e48095' ||
         lookupMap.companies?.[f.lookup_target_object_type_id]
       ))
     );

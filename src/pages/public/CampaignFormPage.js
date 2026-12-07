@@ -33,6 +33,7 @@ function CampaignFormPage() {
   const campaignId = searchParams.get('campaign_id') || '';
   const orgId = searchParams.get('org_id') || '';
   const recipientEmail = searchParams.get('email') || '';
+  const sig = searchParams.get('sig') || '';
 
   const [form, setForm] = useState({
     name: '',
@@ -50,15 +51,15 @@ function CampaignFormPage() {
   // Auto ping open tracking on page load when recipient opens email button
   useEffect(() => {
     if (campaignId) {
-      const backendUrl = process.env.REACT_APP_API_URL || 'http://localhost:5000';
-      fetch(`${backendUrl}/api/public/track/open?campaign_id=${campaignId}&org_id=${orgId}&email=${encodeURIComponent(recipientEmail)}`).catch((err) =>
+      const backendUrl = process.env.REACT_APP_API_BASE_URL || 'http://localhost:5000';
+      fetch(`${backendUrl}/api/public/track/open?campaign_id=${encodeURIComponent(campaignId)}&org_id=${encodeURIComponent(orgId)}&email=${encodeURIComponent(recipientEmail)}&sig=${encodeURIComponent(sig)}`).catch((err) =>
         console.warn('Track open ping warning:', err)
       );
     }
     if (recipientEmail) {
       setForm((prev) => ({ ...prev, email: recipientEmail }));
     }
-  }, [campaignId, orgId, recipientEmail]);
+  }, [campaignId, orgId, recipientEmail, sig]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -71,13 +72,14 @@ function CampaignFormPage() {
     setErrorMsg('');
 
     try {
-      const backendUrl = process.env.REACT_APP_API_URL || 'http://localhost:5000';
+      const backendUrl = process.env.REACT_APP_API_BASE_URL || 'http://localhost:5000';
       const res = await fetch(`${backendUrl}/api/public/campaign-form/submit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           org_id: orgId,
           campaign_id: campaignId,
+          sig,
           name: form.name.trim(),
           email: form.email.trim(),
           phone: form.phone.trim(),

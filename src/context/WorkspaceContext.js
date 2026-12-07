@@ -39,7 +39,7 @@ export function WorkspaceProvider({ children }) {
       const res = data?.data || data || {};
 
       setWorkspaceData({
-        company: res.company || res.organization || { name: 'Acme Corp', code: 'ACME' },
+        company: res.company || res.organization || { name: '', code: '' },
         currentUser: res.currentUser || res.user || null,
         navigation: res.navigation || DEFAULT_NAVIGATION,
         objectTypes: res.objectTypes || {
@@ -48,14 +48,14 @@ export function WorkspaceProvider({ children }) {
           contact: { displayName: 'Contact', pluralDisplayName: 'Contacts' },
           deal: { displayName: 'Deal', pluralDisplayName: 'Deals' },
         },
-        permissions: res.permissions || { canCreate: true, canEdit: true, canDelete: true, canRead: true, viewAll: true, modifyAll: true },
+        permissions: res.permissions || {},
       });
     } catch (err) {
       console.warn('Workspace metadata fetch error:', err.message);
       setError(err.message);
       // Soft fallback for smooth UI render
       setWorkspaceData({
-        company: { name: 'Acme Corp', code: 'ACME' },
+        company: { name: '', code: '' },
         currentUser: null,
         navigation: DEFAULT_NAVIGATION,
         objectTypes: {
@@ -64,7 +64,7 @@ export function WorkspaceProvider({ children }) {
           contact: { displayName: 'Contact', pluralDisplayName: 'Contacts' },
           deal: { displayName: 'Deal', pluralDisplayName: 'Deals' },
         },
-        permissions: { canCreate: true, canEdit: true, canDelete: true, canRead: true, viewAll: true, modifyAll: true },
+        permissions: {},
       });
     } finally {
       setWorkspaceLoading(false);
@@ -107,7 +107,7 @@ export function WorkspaceProvider({ children }) {
   }
 
   const userRoleName = String(workspaceData?.currentUser?.role || workspaceData?.currentUser?.role_name || '').toLowerCase();
-  const isSystemAdmin = userRoleName.includes('admin') || userRoleName.includes('administrator') || !workspaceData?.currentUser?.role;
+  const isSystemAdmin = userRoleName.includes('admin') || userRoleName.includes('administrator');
 
   const activePermissions = {
     ...(dbPerms || {}),
@@ -116,7 +116,7 @@ export function WorkspaceProvider({ children }) {
     canEdit: activeObjectPerm ? Boolean(activeObjectPerm.canUpdate || activeObjectPerm.can_update || activeObjectPerm.canEdit) : isSystemAdmin,
     canUpdate: activeObjectPerm ? Boolean(activeObjectPerm.canUpdate || activeObjectPerm.can_update) : isSystemAdmin,
     canDelete: activeObjectPerm ? Boolean(activeObjectPerm.canDelete || activeObjectPerm.can_delete) : isSystemAdmin,
-    canRead: activeObjectPerm ? Boolean(activeObjectPerm.canRead || activeObjectPerm.can_read) : true,
+    canRead: activeObjectPerm ? Boolean(activeObjectPerm.canRead || activeObjectPerm.can_read) : isSystemAdmin,
     viewAll: activeObjectPerm ? Boolean(activeObjectPerm.viewAll || activeObjectPerm.view_all) : isSystemAdmin,
     modifyAll: activeObjectPerm ? Boolean(activeObjectPerm.modifyAll || activeObjectPerm.modify_all) : isSystemAdmin,
   };
@@ -124,7 +124,7 @@ export function WorkspaceProvider({ children }) {
   const isOverallLoading = authLoading || (isAuthenticated && (!workspaceData || workspaceLoading));
 
   const value = {
-    company: isAuthenticated ? (workspaceData?.company || { name: 'Acme Corp', code: 'ACME' }) : null,
+    company: isAuthenticated ? (workspaceData?.company || { name: '', code: '' }) : null,
     currentUser: workspaceData?.currentUser,
     navigation: isAuthenticated ? (workspaceData?.navigation || DEFAULT_NAVIGATION) : [],
     objectTypes: workspaceData?.objectTypes || {},

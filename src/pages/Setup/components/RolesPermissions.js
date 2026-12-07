@@ -326,7 +326,7 @@ export default function RolesPermissions() {
   const handleSaveHierarchy = async () => {
     setSavingHierarchy(true);
     try {
-      const res = await apiPut('/roles/hierarchy', { hierarchy: hierarchyList }).catch(() => null);
+      await apiPut('/roles/hierarchy', { hierarchy: hierarchyList });
       setOriginalHierarchyList([...hierarchyList]);
       setHasUnsavedHierarchy(false);
       showToast('Role hierarchy updated successfully.', 'success');
@@ -357,76 +357,7 @@ export default function RolesPermissions() {
       const roleList = Array.isArray(rolesRes) ? rolesRes : (rolesRes?.data || []);
       const usersList = Array.isArray(usersRes) ? usersRes : (usersRes?.data || []);
       
-      const defaultRoles = [
-        {
-          id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33',
-          name: 'Administrator',
-          role_name: 'Administrator',
-          description: 'Full administrative access to all CRM features.',
-          user_count: 12,
-          objects_count: 18,
-          custom_objects_count: 6,
-          updated_at: '31 Jul 2026',
-          status: 'active',
-        },
-        {
-          id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a34',
-          name: 'CRM Manager',
-          role_name: 'CRM Manager',
-          description: 'Full management access to sales and customer operations.',
-          user_count: 28,
-          objects_count: 18,
-          custom_objects_count: 6,
-          updated_at: '30 Jul 2026',
-          status: 'active',
-        },
-        {
-          id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a38',
-          name: 'CRM Manager Clone',
-          role_name: 'CRM Manager Clone',
-          description: 'CRM CRUD access according to assigned department/team scope.',
-          user_count: 14,
-          objects_count: 18,
-          custom_objects_count: 6,
-          updated_at: '29 Jul 2026',
-          status: 'active',
-        },
-        {
-          id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a35',
-          name: 'Relationship Manager',
-          role_name: 'Relationship Manager',
-          description: 'Access to manage client relationships, deals, and communication.',
-          user_count: 45,
-          objects_count: 18,
-          custom_objects_count: 6,
-          updated_at: '28 Jul 2026',
-          status: 'active',
-        },
-        {
-          id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a36',
-          name: 'CRM Executive',
-          role_name: 'CRM Executive',
-          description: 'Standard operational access to leads, accounts, and tasks.',
-          user_count: 84,
-          objects_count: 18,
-          custom_objects_count: 6,
-          updated_at: '25 Jul 2026',
-          status: 'active',
-        },
-        {
-          id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a37',
-          name: 'Read Only User',
-          role_name: 'Read Only User',
-          description: 'Read-only access across all standard CRM objects and reports.',
-          user_count: 16,
-          objects_count: 18,
-          custom_objects_count: 6,
-          updated_at: '20 Jul 2026',
-          status: 'active',
-        },
-      ];
-
-      const sourceRoles = (!roleList || roleList.length === 0) ? defaultRoles : roleList;
+      const sourceRoles = Array.isArray(roleList) ? roleList : [];
       const rolesWithDynamicCounts = sourceRoles.map((r) => {
         if (usersList && usersList.length > 0) {
           const matchCount = usersList.filter(
@@ -600,18 +531,10 @@ export default function RolesPermissions() {
       if (detailsRes?.assignedUsers) {
         setAssignedUsers(detailsRes.assignedUsers);
       } else {
-        setAssignedUsers([
-          { id: 'u1', name: 'Alex Morgan', email: 'alex.m@acme.com', status: 'Active' },
-          { id: 'u2', name: 'Devon Vance', email: 'devon.v@acme.com', status: 'Active' },
-          { id: 'u3', name: 'Taylor Swift', email: 'taylor.s@acme.com', status: 'Active' },
-        ]);
+        setAssignedUsers([]);
       }
     } catch {
-      // Soft fallback for assigned users
-      setAssignedUsers([
-        { id: 'u1', name: 'Priya Rao', email: 'priya@acme.com', status: 'Active' },
-        { id: 'u2', name: 'Marcus Chen', email: 'marcus@acme.com', status: 'Active' },
-      ]);
+      setAssignedUsers([]);
     }
 
     setObjectPermsMatrix(initObjMatrix);
@@ -826,19 +749,12 @@ export default function RolesPermissions() {
         name: newRoleData.name,
         description: newRoleData.description,
         clone_from_role_id: newRoleData.cloneFrom || null,
-      }).catch(() => null);
+      });
 
-      const createdObj = res?.data || res || {
-        id: `role_${Date.now()}`,
-        name: newRoleData.name,
-        role_name: newRoleData.name,
-        description: newRoleData.description || 'Custom CRM role permission policy.',
-        user_count: 0,
-        objects_count: dynamicObjects.length || 18,
-        custom_objects_count: 6,
-        updated_at: '31 Jul 2026',
-        status: 'active',
-      };
+      const createdObj = res?.data || res;
+      if (!createdObj || !createdObj.id) {
+        throw new Error('Failed to create role on the server.');
+      }
 
       setRoles((prev) => {
         const updated = [...prev, createdObj];
