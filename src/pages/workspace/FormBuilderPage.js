@@ -11,8 +11,31 @@ import {
   Zap, Database, Share2, Upload, Eye, Check, ShoppingBag, MessageSquare,
   Globe, Hash, CheckSquare, Radio, ExternalLink, MoreVertical, Layers,
   AlignLeft, AlignCenter, AlignRight, RefreshCw, User, GripVertical, X,
-  AlertTriangle, Video, Target, Edit
+  AlertTriangle, Video, Target, Edit, Code
 } from 'lucide-react';
+
+const DEFAULT_CUSTOM_HTML = `<div style="max-width:640px;margin:24px auto;padding:32px;background:#ffffff;border-radius:16px;border:1px solid #e2e8f0;font-family:Inter,sans-serif;">
+  <h2 style="margin:0 0 8px;color:#0f172a;">Custom Form Design</h2>
+  <p style="margin:0 0 20px;color:#64748b;font-size:14px;">Design any layout you want and map input <code>name</code> attributes to your CRM fields.</p>
+  <form data-crm-custom-form style="display:flex;flex-direction:column;gap:14px;">
+    <input name="first_name" placeholder="First Name *" required style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;" />
+    <input name="last_name" placeholder="Last Name *" required style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;" />
+    <input name="email" type="email" placeholder="Work Email *" required style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;" />
+    <input name="company" placeholder="Company Name" style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;" />
+    <button type="submit" style="padding:12px;background:#4f46e5;color:#fff;font-weight:700;border:none;border-radius:8px;cursor:pointer;font-size:14px;">Submit</button>
+  </form>
+</div>`;
+
+const CUSTOM_HTML_SNIPPETS = [
+  { label: '+ Phone', html: '\n    <input name="phone" type="tel" placeholder="Phone Number" style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;" />' },
+  { label: '+ Job Title', html: '\n    <input name="job_title" placeholder="Job Title" style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;" />' },
+  { label: '+ Message', html: '\n    <textarea name="message" rows="3" placeholder="How can we help?" style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;"></textarea>' },
+  { label: '+ Dropdown', html: '\n    <select name="interest" style="padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;background:#fff;"><option value="">Select option...</option><option value="Demo">Request Demo</option><option value="Pricing">Pricing</option></select>' },
+];
+
+const sanitizeCustomHtmlPreview = (rawHtml = '') => {
+  return String(rawHtml).replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+};
 
 const LinkedinIcon = ({ size = 16, color = 'currentColor' }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -122,6 +145,18 @@ const FIELD_PALETTE_TYPES = [
   { type: 'url', label: 'Website URL', api_name: 'website', icon: Globe, lead_target: 'website', placeholder: 'https://company.com' },
 ];
 
+// RFC4122 Standard UUID Generator Fallback
+const generateUUID = () => {
+  if (typeof window !== 'undefined' && window.crypto && window.crypto.randomUUID) {
+    return window.crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
+
 function FormBuilderPage() {
   const { formId } = useParams();
   const navigate = useNavigate();
@@ -136,6 +171,7 @@ function FormBuilderPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [showTemplatesModal, setShowTemplatesModal] = useState(!isEditing);
+  const [modalStep, setModalStep] = useState('choose'); // 'choose' | 'templates'
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Active input focus tracking state
@@ -229,6 +265,7 @@ function FormBuilderPage() {
 
   // DESIGN & STYLING
   const [presetLayout, setPresetLayout] = useState('split_layout');
+  const [customHtml, setCustomHtml] = useState(DEFAULT_CUSTOM_HTML);
   const [primaryColor, setPrimaryColor] = useState('#4f46e5');
   const [bgColor, setBgColor] = useState('#0f172a');
   const [textColor, setTextColor] = useState('#ffffff');
@@ -237,18 +274,6 @@ function FormBuilderPage() {
   const [borderRadius, setBorderRadius] = useState('12px');
   const [fontFamily, setFontFamily] = useState('Plus Jakarta Sans');
   const [successMsg, setSuccessMsg] = useState('Thank you! Your submission has been received.');
-
-// RFC4122 Standard UUID Generator Fallback
-const generateUUID = () => {
-  if (typeof window !== 'undefined' && window.crypto && window.crypto.randomUUID) {
-    return window.crypto.randomUUID();
-  }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    const v = c === 'x' ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
-};
 
   // PRE-GENERATE VALID FORM UUID FOR NEW FORMS TO PREVENT STORING IN 'forms/new'
   const [activeFormId] = useState(() => formId || generateUUID());
@@ -290,14 +315,25 @@ const generateUUID = () => {
       setName(form.name || '');
       setDescription(form.description || '');
       const loadedPreset = form.appearance?.preset_layout || 'split_layout';
-      setFormType(form.form_type || (loadedPreset === 'event_registration' ? 'webinar_registration' : 'lead_capture'));
+      setFormType(
+        form.form_type ||
+        (loadedPreset === 'event_registration'
+          ? 'webinar_registration'
+          : loadedPreset === 'custom_html'
+            ? 'custom_html'
+            : 'lead_capture')
+      );
       setSlug(form.slug || '');
       setSlugManuallyEdited(false);
       setStatus(form.status || 'Active');
       if (Array.isArray(form.fields_config)) setFieldsConfig(form.fields_config);
       if (form.header_content) {
         setHeaderTitle(form.header_content.title || '');
-        setHeaderSubtitle(form.header_content.subtitle !== undefined && form.header_content.subtitle !== null ? form.header_content.subtitle : (form.description || ''));
+        setHeaderSubtitle(
+          form.header_content.subtitle !== undefined && form.header_content.subtitle !== null
+            ? form.header_content.subtitle
+            : form.description || ''
+        );
         setDescriptionText(form.header_content.description_text || '');
         setEventDate(form.header_content.event_date || '');
         setEventTime(form.header_content.event_time || '');
@@ -333,6 +369,7 @@ const generateUUID = () => {
       if (form.appearance) {
         const d = form.appearance;
         setPresetLayout(d.preset_layout || 'split_layout');
+        setCustomHtml(d.custom_html || DEFAULT_CUSTOM_HTML);
         setPrimaryColor(d.primary_color || '#4f46e5');
         setBgColor(d.background_color || '#0f172a');
         setTextColor(d.text_color || '#ffffff');
@@ -374,7 +411,28 @@ const generateUUID = () => {
     setTextColor(tmpl.textColor);
     setSubmitBtnText(tmpl.buttonText);
     setFieldsConfig(tmpl.fields);
+    setWorkspaceMode('build');
     setShowTemplatesModal(false);
+    setModalStep('choose');
+  };
+
+  const handleSelectCustomHtml = () => {
+    if (!name || name === 'Untitled Form') setName('Custom HTML Form');
+    if (!slug) setSlug(`custom-form-${Date.now().toString().slice(-4)}`);
+    setFormType('custom_html');
+    setPresetLayout('custom_html');
+    setWorkspaceMode('build');
+    setShowTemplatesModal(false);
+    setModalStep('choose');
+  };
+
+  const handleInsertSnippet = (snippetHtml) => {
+    const closeIdx = customHtml.lastIndexOf('<button');
+    if (closeIdx !== -1) {
+      setCustomHtml(`${customHtml.slice(0, closeIdx)}${snippetHtml}\n    ${customHtml.slice(closeIdx)}`);
+    } else {
+      setCustomHtml(`${customHtml}${snippetHtml}`);
+    }
   };
 
   // Drag & Drop Handlers for Form Fields
@@ -637,6 +695,7 @@ const generateUUID = () => {
       },
       appearance: {
         preset_layout: presetLayout,
+        custom_html: customHtml,
         primary_color: primaryColor,
         background_color: bgColor,
         text_color: textColor,
@@ -695,12 +754,26 @@ const generateUUID = () => {
     );
   }
 
+  const isCustomHtmlMode = presetLayout === 'custom_html';
   const previewWidth = previewDevice === 'mobile' ? '375px' : previewDevice === 'tablet' ? '768px' : '100%';
 
   const getFontStack = (font) => {
     const selected = (font && font !== 'serif' && font !== 'Times New Roman' && font !== 'undefined' && font !== 'null') ? font : 'Plus Jakarta Sans';
     return `'${selected}', 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
   };
+
+  const topModes = isCustomHtmlMode
+    ? [
+      { id: 'build', label: 'CODE EDITOR', icon: Code },
+      { id: 'settings', label: 'SETTINGS', icon: Settings },
+      { id: 'publish', label: 'PUBLISH', icon: Share2 },
+    ]
+    : [
+      { id: 'build', label: 'BUILD', icon: Layers },
+      { id: 'design', label: 'DESIGN', icon: Palette },
+      { id: 'settings', label: 'SETTINGS', icon: Settings },
+      { id: 'publish', label: 'PUBLISH', icon: Share2 },
+    ];
 
   return (
     <div style={{ minHeight: '100vh', background: '#f1f5f9', fontFamily: getFontStack(fontFamily), color: '#0f172a', display: 'flex', flexDirection: 'column' }}>
@@ -713,7 +786,7 @@ const generateUUID = () => {
           color: '#ffffff', border: `1px solid ${toast.type === 'success' ? primaryColor : toast.type === 'warning' ? '#d97706' : '#dc2626'}`,
           borderRadius: 14, padding: '14px 22px', boxShadow: '0 20px 40px rgba(0,0,0,0.35)',
           display: 'flex', alignItems: 'center', gap: 14, backdropFilter: 'blur(10px)',
-          minWidth: 300, maxWidth: 440, animation: 'fadeInUp 0.3s ease-out'
+          minWidth: 300, maxWidth: 440
         }}>
           <div style={{
             width: 32, height: 32, borderRadius: '50%', background: 'rgba(255,255,255,0.15)',
@@ -730,116 +803,269 @@ const generateUUID = () => {
         document.body
       )}
 
-      {/* STARTER TEMPLATES MODAL PORTALED TO DOCUMENT.BODY */}
+      {/* HUBSPOT-STYLE 2-CARD FORM CREATOR MODAL (NO SKIP BUTTON) */}
       {showTemplatesModal && ReactDOM.createPortal(
         <div style={{
           position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 999999,
-          background: 'rgba(15, 23, 42, 0.65)',
+          background: 'rgba(15, 23, 42, 0.68)',
           WebkitBackdropFilter: 'blur(12px)', backdropFilter: 'blur(12px)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24,
-          animation: 'fadeIn 0.2s ease-out'
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24
         }}>
           <div style={{
-            background: '#ffffff', borderRadius: 20, padding: '32px', maxWidth: 840, width: '100%',
-            maxHeight: '85vh', overflowY: 'auto', boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.35)',
+            background: '#ffffff', borderRadius: 20, padding: '32px', maxWidth: 820, width: '100%',
+            maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.35)',
             border: '1px solid rgba(226, 232, 240, 0.8)'
           }}>
+            {/* Modal Header */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div style={{ width: 42, height: 42, borderRadius: 12, background: 'linear-gradient(135deg, #4f46e5, #818cf8)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 14px rgba(79, 70, 229, 0.35)' }}>
-                  <Sparkles size={22} color="#ffffff" />
-                </div>
+                {modalStep === 'templates' ? (
+                  <button
+                    type="button"
+                    onClick={() => setModalStep('choose')}
+                    style={{
+                      width: 40, height: 40, borderRadius: 12, border: '1px solid #e2e8f0',
+                      background: '#f8fafc', color: '#334155', display: 'flex',
+                      alignItems: 'center', justifyContent: 'center', cursor: 'pointer'
+                    }}
+                    title="Back"
+                  >
+                    <ArrowLeft size={18} />
+                  </button>
+                ) : (
+                  <div style={{
+                    width: 42, height: 42, borderRadius: 12,
+                    background: 'linear-gradient(135deg, #4f46e5, #818cf8)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    boxShadow: '0 4px 14px rgba(79, 70, 229, 0.35)'
+                  }}>
+                    <Sparkles size={22} color="#ffffff" />
+                  </div>
+                )}
                 <div>
-                  <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 900, color: '#0f172a', letterSpacing: -0.3 }}>Select a Form Starter Template</h2>
-                  <p style={{ margin: '3px 0 0', color: '#64748b', fontSize: '0.85rem' }}>Start with a pre-configured page structure. Everything remains 100% editable.</p>
+                  <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 900, color: '#0f172a', letterSpacing: -0.3 }}>
+                    {modalStep === 'choose' ? 'Choose how to build your form' : 'Select a Form Template'}
+                  </h2>
+                  <p style={{ margin: '3px 0 0', color: '#64748b', fontSize: '0.85rem' }}>
+                    {modalStep === 'choose'
+                      ? 'Start from a ready-made visual template or build with your own HTML code.'
+                      : 'Pick a starter layout. Every section and field remains editable in the form editor.'}
+                  </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowTemplatesModal(false)}
-                style={{
-                  border: '1px solid #e2e8f0', background: '#f8fafc', color: '#475569',
-                  borderRadius: 10, padding: '8px 16px', cursor: 'pointer', fontWeight: 800,
-                  fontSize: '0.82rem', transition: 'all 0.15s ease'
-                }}
-                onMouseOver={(e) => { e.currentTarget.style.background = '#e2e8f0'; }}
-                onMouseOut={(e) => { e.currentTarget.style.background = '#f8fafc'; }}
-              >
-                Skip →
-              </button>
+
+              {isEditing ? (
+                <button
+                  type="button"
+                  onClick={() => { setShowTemplatesModal(false); setModalStep('choose'); }}
+                  style={{
+                    width: 36, height: 36, borderRadius: 10, border: '1px solid #e2e8f0',
+                    background: '#f8fafc', color: '#475569', display: 'flex',
+                    alignItems: 'center', justifyContent: 'center', cursor: 'pointer'
+                  }}
+                  title="Close"
+                >
+                  <X size={18} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => navigate('/workspace/forms')}
+                  style={{
+                    border: '1px solid #e2e8f0', background: '#f8fafc', color: '#475569',
+                    borderRadius: 10, padding: '8px 14px', cursor: 'pointer', fontWeight: 700,
+                    fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: 6
+                  }}
+                >
+                  <ArrowLeft size={14} /> Back to Forms
+                </button>
+              )}
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20 }}>
-              {[
-                {
-                  id: 'webinar_registration',
-                  name: 'Webinar & Event Registration',
-                  description: 'Professional event registration layout with banner header, key takeaways, speaker details, and sticky form card.',
-                  icon: <Video size={22} color="#4f46e5" />,
-                  bgGlow: 'linear-gradient(135deg, rgba(79, 70, 229, 0.1), rgba(129, 140, 248, 0.15))',
-                  borderGlow: '1px solid rgba(79, 70, 229, 0.25)',
-                  badge: 'Event & Webinar',
-                  tmplObj: STARTER_TEMPLATES[0]
-                },
-                {
-                  id: 'lead_capture',
-                  name: 'Standard Lead Capture',
-                  description: 'Clean split layout for website visitors to request consultation or download assets.',
-                  icon: <Target size={22} color="#10b981" />,
-                  bgGlow: 'linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(52, 211, 153, 0.15))',
-                  borderGlow: '1px solid rgba(16, 185, 129, 0.25)',
-                  badge: 'Lead Gen',
-                  tmplObj: STARTER_TEMPLATES[1]
-                }
-              ].map((item) => (
+            {modalStep === 'choose' ? (
+              /* STEP 1: TWO HUBSPOT-STYLE CARDS (TEMPLATES vs CUSTOM HTML) */
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 22 }}>
+                {/* CARD 1: FORM TEMPLATES */}
                 <div
-                  key={item.id}
-                  onClick={() => handleApplyTemplate(item.tmplObj)}
+                  onClick={() => setModalStep('templates')}
                   style={{
-                    background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 16, padding: 22,
-                    cursor: 'pointer', transition: 'all 0.22s cubic-bezier(0.16, 1, 0.3, 1)', display: 'flex',
-                    flexDirection: 'column', justifyContent: 'space-between', boxShadow: '0 4px 12px rgba(0,0,0,0.03)'
+                    background: '#ffffff', border: '1.5px solid #e2e8f0', borderRadius: 16, padding: 26,
+                    cursor: 'pointer', display: 'flex', flexDirection: 'column',
+                    justifyContent: 'space-between', boxShadow: '0 4px 14px rgba(15, 23, 42, 0.04)',
+                    transition: 'all 0.2s ease'
                   }}
                   onMouseOver={(e) => {
-                    e.currentTarget.style.borderColor = '#6366f1';
-                    e.currentTarget.style.transform = 'translateY(-4px)';
-                    e.currentTarget.style.boxShadow = '0 16px 32px rgba(99, 102, 241, 0.15)';
+                    e.currentTarget.style.borderColor = '#4f46e5';
+                    e.currentTarget.style.transform = 'translateY(-3px)';
+                    e.currentTarget.style.boxShadow = '0 16px 32px rgba(79, 70, 229, 0.14)';
                   }}
                   onMouseOut={(e) => {
                     e.currentTarget.style.borderColor = '#e2e8f0';
                     e.currentTarget.style.transform = 'none';
-                    e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.03)';
+                    e.currentTarget.style.boxShadow = '0 4px 14px rgba(15, 23, 42, 0.04)';
                   }}
                 >
                   <div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-                      <div style={{ width: 44, height: 44, borderRadius: 12, background: item.bgGlow, border: item.borderGlow, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                        {item.icon}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                      <div style={{
+                        width: 48, height: 48, borderRadius: 14,
+                        background: 'linear-gradient(135deg, rgba(79, 70, 229, 0.12), rgba(129, 140, 248, 0.2))',
+                        border: '1px solid rgba(79, 70, 229, 0.25)',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center'
+                      }}>
+                        <Layers size={24} color="#4f46e5" />
                       </div>
-                      <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#6366f1', background: '#eef2ff', padding: '3px 10px', borderRadius: 12 }}>
-                        {item.badge}
+                      <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#4f46e5', background: '#eef2ff', padding: '4px 10px', borderRadius: 12 }}>
+                        Visual Builder
                       </span>
                     </div>
 
-                    <h3 style={{ margin: '0 0 6px', fontSize: '1.05rem', fontWeight: 900, color: '#0f172a', letterSpacing: -0.2 }}>
-                      {item.name}
+                    <h3 style={{ margin: '0 0 8px', fontSize: '1.12rem', fontWeight: 900, color: '#0f172a' }}>
+                      Form Templates
                     </h3>
-                    <p style={{ margin: 0, color: '#64748b', fontSize: '0.82rem', lineHeight: 1.5 }}>
-                      {item.description}
+                    <p style={{ margin: 0, color: '#64748b', fontSize: '0.84rem', lineHeight: 1.6 }}>
+                      Choose from pre-built Webinar Registration and Lead Capture templates with drag-and-drop sections and visual styling.
                     </p>
                   </div>
 
                   <div style={{
-                    marginTop: 20, paddingTop: 14, borderTop: '1px solid #f1f5f9',
-                    color: '#4f46e5', fontWeight: 800, fontSize: '0.82rem', display: 'flex',
-                    alignItems: 'center', justifyContent: 'space-between'
+                    marginTop: 24, paddingTop: 14, borderTop: '1px solid #f1f5f9',
+                    color: '#4f46e5', fontWeight: 800, fontSize: '0.85rem',
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between'
                   }}>
-                    <span>Use Template</span>
+                    <span>Browse Templates</span>
                     <span>→</span>
                   </div>
                 </div>
-              ))}
-            </div>
+
+                {/* CARD 2: CUSTOM HTML EDITOR */}
+                <div
+                  onClick={handleSelectCustomHtml}
+                  style={{
+                    background: '#ffffff', border: '1.5px solid #e2e8f0', borderRadius: 16, padding: 26,
+                    cursor: 'pointer', display: 'flex', flexDirection: 'column',
+                    justifyContent: 'space-between', boxShadow: '0 4px 14px rgba(15, 23, 42, 0.04)',
+                    transition: 'all 0.2s ease'
+                  }}
+                  onMouseOver={(e) => {
+                    e.currentTarget.style.borderColor = '#0f172a';
+                    e.currentTarget.style.transform = 'translateY(-3px)';
+                    e.currentTarget.style.boxShadow = '0 16px 32px rgba(15, 23, 42, 0.14)';
+                  }}
+                  onMouseOut={(e) => {
+                    e.currentTarget.style.borderColor = '#e2e8f0';
+                    e.currentTarget.style.transform = 'none';
+                    e.currentTarget.style.boxShadow = '0 4px 14px rgba(15, 23, 42, 0.04)';
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                      <div style={{
+                        width: 48, height: 48, borderRadius: 14,
+                        background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.08), rgba(51, 65, 85, 0.15))',
+                        border: '1px solid rgba(15, 23, 42, 0.2)',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center'
+                      }}>
+                        <Code size={24} color="#0f172a" />
+                      </div>
+                      <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0f172a', background: '#f1f5f9', padding: '4px 10px', borderRadius: 12 }}>
+                        HTML / CSS
+                      </span>
+                    </div>
+
+                    <h3 style={{ margin: '0 0 8px', fontSize: '1.12rem', fontWeight: 900, color: '#0f172a' }}>
+                      Custom Form (HTML)
+                    </h3>
+                    <p style={{ margin: 0, color: '#64748b', fontSize: '0.84rem', lineHeight: 1.6 }}>
+                      Open the split code editor—write your HTML on the left panel and see the live interactive form preview on the right.
+                    </p>
+                  </div>
+
+                  <div style={{
+                    marginTop: 24, paddingTop: 14, borderTop: '1px solid #f1f5f9',
+                    color: '#0f172a', fontWeight: 800, fontSize: '0.85rem',
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between'
+                  }}>
+                    <span>Open Code Editor</span>
+                    <span>→</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* STEP 2: STARTER TEMPLATE CARDS */
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20 }}>
+                {[
+                  {
+                    id: 'webinar_registration',
+                    name: 'Webinar & Event Registration',
+                    description: 'Professional event registration layout with banner header, key takeaways, speaker details, and sticky form card.',
+                    icon: <Video size={22} color="#4f46e5" />,
+                    bgGlow: 'linear-gradient(135deg, rgba(79, 70, 229, 0.1), rgba(129, 140, 248, 0.15))',
+                    borderGlow: '1px solid rgba(79, 70, 229, 0.25)',
+                    badge: 'Event & Webinar',
+                    tmplObj: STARTER_TEMPLATES[0]
+                  },
+                  {
+                    id: 'lead_capture',
+                    name: 'Standard Lead Capture',
+                    description: 'Clean split layout for website visitors to request consultation or download assets.',
+                    icon: <Target size={22} color="#10b981" />,
+                    bgGlow: 'linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(52, 211, 153, 0.15))',
+                    borderGlow: '1px solid rgba(16, 185, 129, 0.25)',
+                    badge: 'Lead Gen',
+                    tmplObj: STARTER_TEMPLATES[1]
+                  }
+                ].map((item) => (
+                  <div
+                    key={item.id}
+                    onClick={() => handleApplyTemplate(item.tmplObj)}
+                    style={{
+                      background: '#ffffff', border: '1.5px solid #e2e8f0', borderRadius: 16, padding: 22,
+                      cursor: 'pointer', display: 'flex', flexDirection: 'column',
+                      justifyContent: 'space-between', boxShadow: '0 4px 12px rgba(0,0,0,0.03)',
+                      transition: 'all 0.2s ease'
+                    }}
+                    onMouseOver={(e) => {
+                      e.currentTarget.style.borderColor = '#4f46e5';
+                      e.currentTarget.style.transform = 'translateY(-3px)';
+                      e.currentTarget.style.boxShadow = '0 16px 32px rgba(79, 70, 229, 0.14)';
+                    }}
+                    onMouseOut={(e) => {
+                      e.currentTarget.style.borderColor = '#e2e8f0';
+                      e.currentTarget.style.transform = 'none';
+                      e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.03)';
+                    }}
+                  >
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+                        <div style={{ width: 44, height: 44, borderRadius: 12, background: item.bgGlow, border: item.borderGlow, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                          {item.icon}
+                        </div>
+                        <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#6366f1', background: '#eef2ff', padding: '3px 10px', borderRadius: 12 }}>
+                          {item.badge}
+                        </span>
+                      </div>
+
+                      <h3 style={{ margin: '0 0 6px', fontSize: '1.05rem', fontWeight: 900, color: '#0f172a', letterSpacing: -0.2 }}>
+                        {item.name}
+                      </h3>
+                      <p style={{ margin: 0, color: '#64748b', fontSize: '0.82rem', lineHeight: 1.5 }}>
+                        {item.description}
+                      </p>
+                    </div>
+
+                    <div style={{
+                      marginTop: 20, paddingTop: 14, borderTop: '1px solid #f1f5f9',
+                      color: '#4f46e5', fontWeight: 800, fontSize: '0.82rem', display: 'flex',
+                      alignItems: 'center', justifyContent: 'space-between'
+                    }}>
+                      <span>Use Template</span>
+                      <span>→</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>,
         document.body
@@ -880,10 +1106,8 @@ const generateUUID = () => {
                       onClick={() => { applySelectedImage(item.url); setMediaModalOpen(false); }}
                       style={{
                         border: '1px solid #e2e8f0', borderRadius: 10, padding: 6, background: '#f8fafc',
-                        cursor: 'pointer', position: 'relative', overflow: 'hidden', transition: 'all 0.15s ease'
+                        cursor: 'pointer', position: 'relative', overflow: 'hidden'
                       }}
-                      onMouseOver={(e) => { e.currentTarget.style.borderColor = '#6366f1'; }}
-                      onMouseOut={(e) => { e.currentTarget.style.borderColor = '#e2e8f0'; }}
                     >
                       <button
                         type="button"
@@ -893,10 +1117,8 @@ const generateUUID = () => {
                           position: 'absolute', top: 6, right: 6, width: 22, height: 22, borderRadius: '50%',
                           background: 'rgba(239, 68, 68, 0.9)', color: '#ffffff', border: 'none',
                           display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
-                          boxShadow: '0 2px 6px rgba(0,0,0,0.25)', zIndex: 10, transition: 'all 0.15s ease'
+                          zIndex: 10
                         }}
-                        onMouseOver={(e) => { e.currentTarget.style.transform = 'scale(1.15)'; e.currentTarget.style.background = '#dc2626'; }}
-                        onMouseOut={(e) => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.background = 'rgba(239, 68, 68, 0.9)'; }}
                       >
                         <Trash2 size={12} color="#ffffff" />
                       </button>
@@ -932,12 +1154,12 @@ const generateUUID = () => {
           <div style={{
             background: '#ffffff', borderRadius: 20, padding: 28, maxWidth: 440, width: '100%',
             boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.4)', border: '1px solid #e2e8f0',
-            textAlign: 'center', transform: 'scale(1)', transition: 'all 0.2s ease'
+            textAlign: 'center'
           }}>
             <div style={{
               width: 56, height: 56, borderRadius: '50%', background: '#fef2f2',
               border: '1px solid #fca5a5', display: 'flex', alignItems: 'center',
-              justifyContent: 'center', margin: '0 auto 16px', boxShadow: '0 4px 14px rgba(220, 38, 38, 0.15)'
+              justifyContent: 'center', margin: '0 auto 16px'
             }}>
               <Trash2 size={26} color="#dc2626" />
             </div>
@@ -958,10 +1180,8 @@ const generateUUID = () => {
                 style={{
                   flex: 1, padding: '11px 16px', borderRadius: 10, border: '1px solid #cbd5e1',
                   background: '#f8fafc', color: '#475569', fontWeight: 800, fontSize: '0.85rem',
-                  cursor: 'pointer', transition: 'all 0.15s ease'
+                  cursor: 'pointer'
                 }}
-                onMouseOver={(e) => { e.currentTarget.style.background = '#e2e8f0'; }}
-                onMouseOut={(e) => { e.currentTarget.style.background = '#f8fafc'; }}
               >
                 Cancel
               </button>
@@ -972,11 +1192,8 @@ const generateUUID = () => {
                 style={{
                   flex: 1, padding: '11px 16px', borderRadius: 10, border: 'none',
                   background: '#dc2626', color: '#ffffff', fontWeight: 800, fontSize: '0.85rem',
-                  cursor: deletingAsset ? 'not-allowed' : 'pointer',
-                  boxShadow: '0 4px 14px rgba(220, 38, 38, 0.35)', transition: 'all 0.15s ease'
+                  cursor: deletingAsset ? 'not-allowed' : 'pointer'
                 }}
-                onMouseOver={(e) => { e.currentTarget.style.background = '#b91c1c'; }}
-                onMouseOut={(e) => { e.currentTarget.style.background = '#dc2626'; }}
               >
                 {deletingAsset ? 'Deleting…' : 'Delete Asset'}
               </button>
@@ -1027,12 +1244,7 @@ const generateUUID = () => {
 
         {/* WORKSPACE MODES */}
         <div style={{ display: 'flex', gap: 3, background: '#f1f5f9', padding: 3, borderRadius: 8, flexShrink: 0 }}>
-          {[
-            { id: 'build', label: 'BUILD', icon: Layers },
-            { id: 'design', label: 'DESIGN', icon: Palette },
-            { id: 'settings', label: 'SETTINGS', icon: Settings },
-            { id: 'publish', label: 'PUBLISH', icon: Share2 },
-          ].map((mode) => {
+          {topModes.map((mode) => {
             const Icon = mode.icon;
             const isActive = workspaceMode === mode.id;
             return (
@@ -1045,7 +1257,7 @@ const generateUUID = () => {
                   color: isActive ? '#4f46e5' : '#64748b', padding: '6px 12px', borderRadius: 6,
                   fontWeight: isActive ? 800 : 700, fontSize: '0.78rem', cursor: 'pointer',
                   display: 'flex', alignItems: 'center', gap: 5, boxShadow: isActive ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                  whiteSpace: 'nowrap', transition: 'all 0.15s ease'
+                  whiteSpace: 'nowrap'
                 }}
               >
                 <Icon size={14} /> {mode.label}
@@ -1055,11 +1267,18 @@ const generateUUID = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <button
+            type="button"
+            onClick={() => { setModalStep('choose'); setShowTemplatesModal(true); }}
+            style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', color: '#334155', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', whiteSpace: 'nowrap' }}
+          >
+            <Sparkles size={14} /> Change Mode
+          </button>
           <a
             href={publicUrl}
             target="_blank"
             rel="noreferrer"
-            style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', color: '#334155', fontWeight: 600, fontSize: '0.8rem', textDecoration: 'none', whiteSpace: 'nowrap', transition: 'all 0.15s ease' }}
+            style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', color: '#334155', fontWeight: 600, fontSize: '0.8rem', textDecoration: 'none', whiteSpace: 'nowrap' }}
           >
             <Eye size={14} /> Preview
           </a>
@@ -1067,68 +1286,148 @@ const generateUUID = () => {
             type="button"
             onClick={handleSaveForm}
             disabled={saving}
-            style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '7px 16px', borderRadius: 8, border: 'none', background: '#4f46e5', color: '#fff', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer', boxShadow: '0 2px 8px rgba(79,70,229,0.3)', whiteSpace: 'nowrap', transition: 'all 0.15s ease' }}
-            onMouseOver={(e) => e.currentTarget.style.transform = 'translateY(-1px)'}
-            onMouseOut={(e) => e.currentTarget.style.transform = 'none'}
+            style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '7px 16px', borderRadius: 8, border: 'none', background: '#4f46e5', color: '#fff', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer', boxShadow: '0 2px 8px rgba(79,70,229,0.3)', whiteSpace: 'nowrap' }}
           >
             Update & Publish
           </button>
         </div>
       </header>
 
-      {/* 3-PANEL WORKSPACE */}
-      <div style={{ display: 'grid', gridTemplateColumns: '240px 340px 1fr', flex: 1, overflow: 'hidden' }}>
+      {/* DYNAMIC WORKSPACE: 2-PANEL SPLIT FOR CUSTOM HTML, 3-PANEL FOR VISUAL TEMPLATES */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: isCustomHtmlMode
+            ? (workspaceMode === 'build' ? 'minmax(420px, 46%) 1fr' : '360px 1fr')
+            : '240px 340px 1fr',
+          flex: 1,
+          overflow: 'hidden'
+        }}
+      >
 
-        {/* 1. LEFT PANEL: SECTIONS STACK */}
-        <div style={{ background: '#ffffff', borderRight: '1px solid #e2e8f0', padding: 16, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-          <div>
-            <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 12 }}>
-              PAGE SECTIONS (DRAG TO REORDER)
+        {/* 1. LEFT PANEL: SECTIONS STACK (ONLY FOR TEMPLATE BUILDER) */}
+        {!isCustomHtmlMode && (
+          <div style={{ background: '#ffffff', borderRight: '1px solid #e2e8f0', padding: 16, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+            <div>
+              <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 12 }}>
+                PAGE SECTIONS (DRAG TO REORDER)
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {sectionsStack.map((sec, idx) => {
+                  const isSelected = selectedSectionId === sec.id && workspaceMode === 'build';
+                  return (
+                    <div
+                      key={sec.id}
+                      draggable
+                      onDragStart={(e) => handleSectionDragStart(e, idx)}
+                      onDragOver={(e) => handleSectionDragOver(e, idx)}
+                      onDragEnd={handleSectionDragEnd}
+                      onClick={() => { setSelectedSectionId(sec.id); setWorkspaceMode('build'); }}
+                      style={{
+                        padding: '10px 12px', borderRadius: 8, border: '1px solid',
+                        borderColor: isSelected ? '#4f46e5' : '#e2e8f0',
+                        background: isSelected ? '#eef2ff' : '#ffffff',
+                        color: isSelected ? '#4f46e5' : '#334155',
+                        fontSize: '0.8rem', fontWeight: isSelected ? 700 : 500,
+                        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                        cursor: 'grab', opacity: draggedSectionIndex === idx ? 0.4 : 1
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <GripVertical size={16} color="#94a3b8" />
+                        <span>{sec.label}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {sectionsStack.map((sec, idx) => {
-                const isSelected = selectedSectionId === sec.id && workspaceMode === 'build';
-                return (
-                  <div
-                    key={sec.id}
-                    draggable
-                    onDragStart={(e) => handleSectionDragStart(e, idx)}
-                    onDragOver={(e) => handleSectionDragOver(e, idx)}
-                    onDragEnd={handleSectionDragEnd}
-                    onClick={() => { setSelectedSectionId(sec.id); setWorkspaceMode('build'); }}
+            <div style={{ background: '#f8fafc', padding: 12, borderRadius: 8, border: '1px solid #e2e8f0' }}>
+              <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#0f172a' }}>Live Builder Active</div>
+              <p style={{ margin: '2px 0 0', fontSize: '0.7rem', color: '#64748b' }}>Select any section on left to configure options.</p>
+            </div>
+          </div>
+        )}
+
+        {/* 2. EDITOR PANEL (CODE EDITOR IN CUSTOM HTML MODE, CONTEXTUAL EDITOR IN TEMPLATE MODE) */}
+        <div style={{ background: '#ffffff', borderRight: '1px solid #e2e8f0', padding: isCustomHtmlMode && workspaceMode === 'build' ? 16 : 20, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+
+          {/* CUSTOM HTML CODE EDITOR PANEL (LEFT SIDE OF HUBSPOT-STYLE SPLIT) */}
+          {isCustomHtmlMode && workspaceMode === 'build' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Code size={16} color="#4f46e5" /> HTML Code Editor
+                  </h3>
+                  <p style={{ margin: '2px 0 0', fontSize: '0.74rem', color: '#64748b' }}>
+                    Write HTML/CSS here — preview updates live on the right.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCustomHtml(DEFAULT_CUSTOM_HTML)}
+                  style={{
+                    border: '1px solid #cbd5e1', background: '#f8fafc', color: '#475569',
+                    borderRadius: 6, padding: '5px 10px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer'
+                  }}
+                >
+                  Reset Starter HTML
+                </button>
+              </div>
+
+              {/* Quick Insert Field Snippets */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748b' }}>Insert field:</span>
+                {CUSTOM_HTML_SNIPPETS.map((sn) => (
+                  <button
+                    key={sn.label}
+                    type="button"
+                    onClick={() => handleInsertSnippet(sn.html)}
                     style={{
-                      padding: '10px 12px', borderRadius: 8, border: '1px solid',
-                      borderColor: isSelected ? '#4f46e5' : '#e2e8f0',
-                      background: isSelected ? '#eef2ff' : '#ffffff',
-                      color: isSelected ? '#4f46e5' : '#334155',
-                      fontSize: '0.8rem', fontWeight: isSelected ? 700 : 500,
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                      cursor: 'grab', opacity: draggedSectionIndex === idx ? 0.4 : 1,
-                      transition: 'all 0.2s ease'
+                      padding: '4px 9px', borderRadius: 6, border: '1px solid #e2e8f0',
+                      background: '#f8fafc', color: '#334155', fontSize: '0.72rem',
+                      fontWeight: 700, cursor: 'pointer'
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <GripVertical size={16} color="#94a3b8" />
-                      <span>{sec.label}</span>
-                    </div>
-                  </div>
-                );
-              })}
+                    {sn.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Full-Height Code Editor Textarea */}
+              <textarea
+                value={customHtml}
+                onChange={(e) => setCustomHtml(e.target.value)}
+                spellCheck={false}
+                placeholder="Paste or write your custom HTML form here..."
+                style={{
+                  flex: 1,
+                  minHeight: 460,
+                  width: '100%',
+                  padding: 14,
+                  borderRadius: 10,
+                  border: '1px solid #334155',
+                  background: '#0f172a',
+                  color: '#e2e8f0',
+                  fontFamily: "'Fira Code', 'JetBrains Mono', Consolas, monospace",
+                  fontSize: '0.8rem',
+                  lineHeight: 1.55,
+                  resize: 'none',
+                  outline: 'none'
+                }}
+              />
+
+              <div style={{ fontSize: '0.72rem', color: '#64748b', background: '#f8fafc', padding: '8px 12px', borderRadius: 8, border: '1px solid #e2e8f0' }}>
+                Tip: Use input <code>name</code> attributes like <code>first_name</code>, <code>last_name</code>, <code>email</code>, <code>company</code>, <code>phone</code> so submissions automatically map to CRM Leads.
+              </div>
             </div>
-          </div>
+          )}
 
-          <div style={{ background: '#f8fafc', padding: 12, borderRadius: 8, border: '1px solid #e2e8f0' }}>
-            <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#0f172a' }}>Live Builder Active</div>
-            <p style={{ margin: '2px 0 0', fontSize: '0.7rem', color: '#64748b' }}>Select any section on left to configure options.</p>
-          </div>
-        </div>
-
-        {/* 2. CENTER PANEL: CONTEXTUAL SECTION EDITOR */}
-        <div style={{ background: '#ffffff', borderRight: '1px solid #e2e8f0', padding: 20, overflowY: 'auto' }}>
-
-          {/* BUILD MODE */}
-          {workspaceMode === 'build' && (
+          {/* TEMPLATE BUILD MODE */}
+          {!isCustomHtmlMode && workspaceMode === 'build' && (
             <div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
                 <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0f172a' }}>
@@ -1136,7 +1435,6 @@ const generateUUID = () => {
                 </h3>
               </div>
 
-              {/* HEADER & NAVIGATION CONTROLS */}
               {selectedSectionId === 'header' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                   <div>
@@ -1190,7 +1488,6 @@ const generateUUID = () => {
                 </div>
               )}
 
-              {/* FOOTER & SOCIAL CONTROLS */}
               {selectedSectionId === 'footer' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                   <div>
@@ -1226,7 +1523,6 @@ const generateUUID = () => {
                 </div>
               )}
 
-              {/* HERO SECTION CONTROLS */}
               {selectedSectionId === 'hero' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                   <div>
@@ -1255,7 +1551,6 @@ const generateUUID = () => {
                 </div>
               )}
 
-              {/* EVENT DETAILS CONTROLS */}
               {selectedSectionId === 'event_details' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                   <div>
@@ -1278,7 +1573,6 @@ const generateUUID = () => {
                 </div>
               )}
 
-              {/* WHAT YOU'LL LEARN CONTROLS */}
               {selectedSectionId === 'learn_items' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   <div>
@@ -1306,7 +1600,6 @@ const generateUUID = () => {
                 </div>
               )}
 
-              {/* SPEAKERS CONTROLS */}
               {selectedSectionId === 'speakers' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2 }}>
@@ -1341,7 +1634,6 @@ const generateUUID = () => {
                 </div>
               )}
 
-              {/* REGISTRATION FORM FIELD CONTROLS WITH EDITABLE PLACEHOLDERS */}
               {selectedSectionId === 'registration_form' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                   <div style={{ background: '#f8fafc', padding: 12, borderRadius: 8, border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -1389,7 +1681,7 @@ const generateUUID = () => {
                         onDragEnd={handleFieldDragEnd}
                         style={{
                           background: '#fff', border: '1px solid #cbd5e1', borderRadius: 8, padding: 12,
-                          cursor: 'grab', opacity: draggedFieldIndex === idx ? 0.4 : 1, transition: 'all 0.15s ease'
+                          cursor: 'grab', opacity: draggedFieldIndex === idx ? 0.4 : 1
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
@@ -1400,7 +1692,6 @@ const generateUUID = () => {
                           <Trash2 size={14} color="#ef4444" onClick={() => handleRemoveField(field.id)} style={{ cursor: 'pointer' }} />
                         </div>
 
-                        {/* Field Label Input */}
                         <div style={{ marginBottom: 6 }}>
                           <label style={{ display: 'block', fontSize: '0.7rem', color: '#64748b', fontWeight: 600, marginBottom: 2 }}>Field Label</label>
                           <input
@@ -1416,7 +1707,6 @@ const generateUUID = () => {
                           />
                         </div>
 
-                        {/* Placeholder Input (e.g. Acme Corp) */}
                         <div style={{ marginBottom: 6 }}>
                           <label style={{ display: 'block', fontSize: '0.7rem', color: '#64748b', fontWeight: 600, marginBottom: 2 }}>Placeholder Text (e.g. Acme Corp)</label>
                           <input
@@ -1432,7 +1722,6 @@ const generateUUID = () => {
                           />
                         </div>
 
-                        {/* Dropdown / Radio Options Input */}
                         {['dropdown', 'radio', 'checkbox'].includes(field.type) && (
                           <div style={{ marginBottom: 6 }}>
                             <label style={{ display: 'block', fontSize: '0.7rem', color: '#64748b', fontWeight: 600, marginBottom: 2 }}>Options (Comma-separated)</label>
@@ -1450,7 +1739,6 @@ const generateUUID = () => {
                           </div>
                         )}
 
-                        {/* Required Checkbox */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <input
                             type="checkbox"
@@ -1470,7 +1758,6 @@ const generateUUID = () => {
                 </div>
               )}
 
-              {/* PRODUCT BLOCK CONTROLS */}
               {selectedSectionId === 'product_block' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#f8fafc', padding: 10, borderRadius: 6, border: '1px solid #e2e8f0' }}>
@@ -1495,7 +1782,6 @@ const generateUUID = () => {
                 </div>
               )}
 
-              {/* FAQ CONTROLS */}
               {selectedSectionId === 'faq' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
@@ -1522,8 +1808,8 @@ const generateUUID = () => {
             </div>
           )}
 
-          {/* DESIGN MODE */}
-          {workspaceMode === 'design' && (
+          {/* DESIGN MODE (TEMPLATE BUILDER) */}
+          {!isCustomHtmlMode && workspaceMode === 'design' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0f172a' }}>Visual Styling & Page Layout</h3>
 
@@ -1533,16 +1819,23 @@ const generateUUID = () => {
                   {[
                     { id: 'split_layout', name: '🎯 Split Layout (50/50 Side-by-Side)', desc: 'Clean 50/50 split screen without top hero banner' },
                     { id: 'event_registration', name: '🎓 Event Landing (Header Banner)', desc: 'Hero top banner + 2-column content flow' },
+                    { id: 'custom_html', name: '🧩 Custom HTML Editor', desc: 'Switch to split HTML code editor + live preview' },
                   ].map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => setPresetLayout(preset.id)}
+                      onClick={() => {
+                        setPresetLayout(preset.id);
+                        if (preset.id === 'custom_html') {
+                          setFormType('custom_html');
+                          setWorkspaceMode('build');
+                        }
+                      }}
                       style={{
                         padding: '10px 12px', borderRadius: 8, textAlign: 'left',
                         border: presetLayout === preset.id ? '2px solid #4f46e5' : '1px solid #cbd5e1',
                         background: presetLayout === preset.id ? '#eef2ff' : '#ffffff',
-                        cursor: 'pointer', transition: 'all 0.2s ease'
+                        cursor: 'pointer'
                       }}
                     >
                       <div style={{ fontWeight: 800, fontSize: '0.82rem', color: presetLayout === preset.id ? '#4f46e5' : '#0f172a' }}>{preset.name}</div>
@@ -1556,7 +1849,7 @@ const generateUUID = () => {
                 <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: 6 }}>Primary Brand Accent</label>
                 <div style={{ display: 'flex', gap: 8 }}>
                   {['#4f46e5', '#2563eb', '#10b981', '#06b6d4', '#f59e0b', '#dc2626', '#0f172a'].map((clr) => (
-                    <button key={clr} type="button" onClick={() => setPrimaryColor(clr)} style={{ width: 28, height: 28, borderRadius: '50%', background: clr, border: primaryColor === clr ? '3px solid #000' : 'none', cursor: 'pointer', transition: 'transform 0.15s ease' }} />
+                    <button key={clr} type="button" onClick={() => setPrimaryColor(clr)} style={{ width: 28, height: 28, borderRadius: '50%', background: clr, border: primaryColor === clr ? '3px solid #000' : 'none', cursor: 'pointer' }} />
                   ))}
                 </div>
               </div>
@@ -1572,10 +1865,10 @@ const generateUUID = () => {
           {workspaceMode === 'settings' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0f172a' }}>Form Settings & CRM Mapping</h3>
-              
+
               <div style={{ background: '#f8fafc', padding: 14, borderRadius: 10, border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <label style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0f172a' }}>Form Identity & Link</label>
-                
+
                 <div>
                   <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#475569', marginBottom: 4 }}>Form Name</label>
                   <input
@@ -1605,6 +1898,8 @@ const generateUUID = () => {
                         setPresetLayout('event_registration');
                         setFormCardTitle('Register for the Event');
                         setSubmitBtnText('Register Now');
+                      } else if (selectedType === 'custom_html') {
+                        setPresetLayout('custom_html');
                       } else {
                         setPresetLayout('split_layout');
                         setFormCardTitle('Submit Request');
@@ -1615,6 +1910,7 @@ const generateUUID = () => {
                   >
                     <option value="lead_capture">🎯 Standard Lead Capture Form (No Attendance Tracking)</option>
                     <option value="webinar_registration">🎓 Webinar & Event Registration (Includes Attendance Tracking)</option>
+                    <option value="custom_html">🧩 Custom HTML Design Form</option>
                   </select>
                 </div>
 
@@ -1671,7 +1967,7 @@ const generateUUID = () => {
           {workspaceMode === 'publish' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0f172a' }}>Publish & Share Settings</h3>
-              
+
               <div style={{ background: '#f0fdf4', padding: 12, borderRadius: 8, border: '1px solid #bbf7d0', color: '#166534', fontSize: '0.8rem', fontWeight: 700 }}>
                 ✓ Public URL Active
               </div>
@@ -1718,7 +2014,7 @@ const generateUUID = () => {
                 </a>
               </div>
 
-              <button type="button" onClick={handleCopyPublicLink} style={{ padding: '9px', borderRadius: 8, border: 'none', background: '#4f46e5', color: '#fff', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer', transition: 'transform 0.15s ease' }}>
+              <button type="button" onClick={handleCopyPublicLink} style={{ padding: '9px', borderRadius: 8, border: 'none', background: '#4f46e5', color: '#fff', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}>
                 {copiedLink ? 'Copied Public Link!' : 'Copy Link'}
               </button>
             </div>
@@ -1726,13 +2022,13 @@ const generateUUID = () => {
 
         </div>
 
-        {/* 3. RIGHT PANEL: DOMINANT REAL WEBSITE LIVE PREVIEW */}
+        {/* 3. RIGHT PANEL: LIVE PREVIEW */}
         <div style={{ background: '#cbd5e1', padding: 20, display: 'flex', flexDirection: 'column', alignItems: 'center', overflowY: 'auto' }}>
 
           {/* Viewport Control Bar */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: previewWidth, maxWidth: '100%', marginBottom: 12, background: '#ffffff', padding: '8px 16px', borderRadius: 10, border: '1px solid #94a3b8' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', fontWeight: 800, color: '#0f172a' }}>
-              <span style={{ color: '#10b981' }}>●</span> Live Preview ({presetLayout === 'split_layout' ? '50/50 Split View' : 'Header Banner View'})
+              <span style={{ color: '#10b981' }}>●</span> Live Preview ({isCustomHtmlMode ? 'Custom HTML Form' : presetLayout === 'split_layout' ? '50/50 Split View' : 'Header Banner View'})
             </div>
 
             <div style={{ display: 'flex', gap: 4, background: '#f1f5f9', padding: 2, borderRadius: 6 }}>
@@ -1756,49 +2052,59 @@ const generateUUID = () => {
               transition: 'all 0.3s cubic-bezier(0.16, 1, 0.3, 1)', fontFamily: getFontStack(fontFamily)
             }}
           >
-            {/* Header Section */}
-            <div
-              onClick={() => { setSelectedSectionId('header'); setWorkspaceMode('build'); }}
-              style={{
-                height: 56, padding: '0 20px', background: '#ffffff', borderBottom: '1px solid #e2e8f0',
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer',
-                border: selectedSectionId === 'header' && workspaceMode === 'build' ? '2px solid #4f46e5' : 'none',
-                transition: 'all 0.2s ease'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                {logoUrl ? (
-                  <img
-                    src={logoUrl}
-                    alt="Logo"
-                    style={{ height: 42, maxHeight: 44, width: 'auto', objectFit: 'contain', display: 'block', filter: 'drop-shadow(0 1px 3px rgba(0,0,0,0.15))' }}
-                  />
-                ) : brandName ? (
-                  <div style={{ padding: '5px 12px', borderRadius: 6, background: primaryColor, color: '#ffffff', fontWeight: 900, fontSize: '0.85rem', letterSpacing: -0.3, boxShadow: `0 2px 8px ${primaryColor}40` }}>
-                    {brandName}
-                  </div>
-                ) : null}
-                {logoUrl && brandName && (
-                  <span style={{ fontWeight: 900, fontSize: '0.98rem', color: '#0f172a', letterSpacing: -0.5 }}>{brandName}</span>
-                )}
-              </div>
+            {/* Header Section (only for visual template layouts) */}
+            {!isCustomHtmlMode && (
+              <div
+                onClick={() => { setSelectedSectionId('header'); setWorkspaceMode('build'); }}
+                style={{
+                  height: 56, padding: '0 20px', background: '#ffffff', borderBottom: '1px solid #e2e8f0',
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer',
+                  border: selectedSectionId === 'header' && workspaceMode === 'build' ? '2px solid #4f46e5' : 'none'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  {logoUrl ? (
+                    <img
+                      src={logoUrl}
+                      alt="Logo"
+                      style={{ height: 42, maxHeight: 44, width: 'auto', objectFit: 'contain', display: 'block', filter: 'drop-shadow(0 1px 3px rgba(0,0,0,0.15))' }}
+                    />
+                  ) : brandName ? (
+                    <div style={{ padding: '5px 12px', borderRadius: 6, background: primaryColor, color: '#ffffff', fontWeight: 900, fontSize: '0.85rem', letterSpacing: -0.3 }}>
+                      {brandName}
+                    </div>
+                  ) : null}
+                  {logoUrl && brandName && (
+                    <span style={{ fontWeight: 900, fontSize: '0.98rem', color: '#0f172a', letterSpacing: -0.5 }}>{brandName}</span>
+                  )}
+                </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                {showNavLinks && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 14, fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
-                    {navLink1Text && <a href={navLink1Target} style={{ color: '#475569', textDecoration: 'none', transition: 'color 0.15s ease' }}>{navLink1Text}</a>}
-                    {navLink2Text && <a href={navLink2Target} style={{ color: '#475569', textDecoration: 'none', transition: 'color 0.15s ease' }}>{navLink2Text}</a>}
-                  </div>
-                )}
-                <button type="button" style={{ border: 'none', background: primaryColor, color: '#fff', borderRadius: 6, padding: '6px 14px', fontWeight: 700, fontSize: '0.75rem', transition: 'transform 0.15s ease' }}>
-                  {submitBtnText}
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+                  {showNavLinks && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 14, fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
+                      {navLink1Text && <a href={navLink1Target} style={{ color: '#475569', textDecoration: 'none' }}>{navLink1Text}</a>}
+                      {navLink2Text && <a href={navLink2Target} style={{ color: '#475569', textDecoration: 'none' }}>{navLink2Text}</a>}
+                    </div>
+                  )}
+                  <button type="button" style={{ border: 'none', background: primaryColor, color: '#fff', borderRadius: 6, padding: '6px 14px', fontWeight: 700, fontSize: '0.75rem' }}>
+                    {submitBtnText}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* DYNAMIC LAYOUT PRESET */}
-            {presetLayout === 'split_layout' ? (
-              /* TRUE 50/50 SIDE-BY-SIDE SPLIT VIEW */
+            {isCustomHtmlMode ? (
+              <div
+                onSubmit={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  if (e.target.closest('button[type="submit"]')) e.preventDefault();
+                }}
+                style={{ padding: 24, background: '#f8fafc', minHeight: 480 }}
+              >
+                <div dangerouslySetInnerHTML={{ __html: sanitizeCustomHtmlPreview(customHtml) }} />
+              </div>
+            ) : presetLayout === 'split_layout' ? (
               <div style={{ padding: 32, background: '#f8fafc', display: 'grid', gridTemplateColumns: previewDevice === 'desktop' ? '1fr 1fr' : '1fr', gap: 28, alignItems: 'start' }}>
                 <div onClick={() => { setSelectedSectionId('hero'); setWorkspaceMode('build'); }} style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 18 }}>
                   <div style={{ display: 'flex', gap: 8 }}>
@@ -1820,7 +2126,7 @@ const generateUUID = () => {
                   )}
 
                   {learnItems.length > 0 && (
-                    <div id="learn" style={{ background: '#ffffff', borderRadius: borderRadius, padding: 18, border: '1px solid #e2e8f0', transition: 'all 0.25s ease' }}>
+                    <div id="learn" style={{ background: '#ffffff', borderRadius: borderRadius, padding: 18, border: '1px solid #e2e8f0' }}>
                       <h4 style={{ margin: '0 0 10px', fontSize: '0.88rem', fontWeight: 800 }}>{learnItemsTitle || "What You'll Learn"}</h4>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                         {learnItems.map((item, idx) => (
@@ -1834,7 +2140,7 @@ const generateUUID = () => {
                   )}
 
                   {speakers.length > 0 && (
-                    <div id="speakers" style={{ background: '#ffffff', borderRadius: borderRadius, padding: 18, border: '1px solid #e2e8f0', transition: 'all 0.25s ease' }}>
+                    <div id="speakers" style={{ background: '#ffffff', borderRadius: borderRadius, padding: 18, border: '1px solid #e2e8f0' }}>
                       <div style={{ fontWeight: 800, fontSize: '0.85rem', color: '#0f172a', marginBottom: 12 }}>{speakersTitle || 'Featured Speaker'}</div>
                       {speakers.map((spk, idx) => (
                         <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: idx < speakers.length - 1 ? 14 : 0 }}>
@@ -1855,8 +2161,7 @@ const generateUUID = () => {
                   style={{
                     background: '#ffffff', borderRadius: borderRadius, padding: 24,
                     border: selectedSectionId === 'registration_form' && workspaceMode === 'build' ? '2px solid #4f46e5' : '1px solid #e2e8f0',
-                    boxShadow: '0 10px 25px rgba(0,0,0,0.06)', cursor: 'pointer', position: 'sticky', top: 12,
-                    transition: 'all 0.25s ease'
+                    boxShadow: '0 10px 25px rgba(0,0,0,0.06)', cursor: 'pointer', position: 'sticky', top: 12
                   }}
                 >
                   <h3 style={{ margin: '0 0 14px', fontSize: '0.95rem', fontWeight: 800, color: '#0f172a', borderBottom: '1px solid #f1f5f9', paddingBottom: 8 }}>
@@ -1876,7 +2181,7 @@ const generateUUID = () => {
                               width: '100%', padding: '7px 10px', borderRadius: 6,
                               border: focusedFieldId === f.id ? `2px solid ${primaryColor}` : '1px solid #cbd5e1',
                               boxShadow: focusedFieldId === f.id ? `0 0 0 3px ${primaryColor}30` : 'none',
-                              fontSize: '0.78rem', outline: 'none', transition: 'all 0.2s ease', background: '#fff'
+                              fontSize: '0.78rem', outline: 'none', background: '#fff'
                             }}
                           >
                             <option value="">Select option…</option>
@@ -1894,7 +2199,7 @@ const generateUUID = () => {
                               width: '100%', padding: '7px 10px', borderRadius: 6,
                               border: focusedFieldId === f.id ? `2px solid ${primaryColor}` : '1px solid #cbd5e1',
                               boxShadow: focusedFieldId === f.id ? `0 0 0 3px ${primaryColor}30` : 'none',
-                              fontSize: '0.78rem', outline: 'none', transition: 'all 0.2s ease'
+                              fontSize: '0.78rem', outline: 'none'
                             }}
                           />
                         )}
@@ -1906,7 +2211,7 @@ const generateUUID = () => {
                       style={{
                         width: '100%', padding: '9px', borderRadius: borderRadius, border: 'none',
                         background: primaryColor, color: '#ffffff', fontWeight: 800, fontSize: '0.82rem',
-                        cursor: 'pointer', marginTop: 4, transition: 'all 0.2s ease'
+                        cursor: 'pointer', marginTop: 4
                       }}
                     >
                       {submitBtnText} →
@@ -1915,7 +2220,6 @@ const generateUUID = () => {
                 </div>
               </div>
             ) : (
-              /* EVENT REGISTRATION HEADER BANNER VIEW */
               <>
                 <div
                   onClick={() => { setSelectedSectionId('hero'); setWorkspaceMode('build'); }}
@@ -1927,7 +2231,7 @@ const generateUUID = () => {
                 >
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginBottom: 14 }}>
                     {badges.map((b, i) => (
-                      <span key={i} style={{ background: primaryColor, color: '#ffffff', padding: '4px 12px', borderRadius: 16, fontSize: '0.72rem', fontWeight: 800, boxShadow: `0 2px 8px ${primaryColor}40` }}>
+                      <span key={i} style={{ background: primaryColor, color: '#ffffff', padding: '4px 12px', borderRadius: 16, fontSize: '0.72rem', fontWeight: 800 }}>
                         {b}
                       </span>
                     ))}
@@ -1968,7 +2272,7 @@ const generateUUID = () => {
                           background: 'rgba(239, 68, 68, 0.2)', border: '1px solid rgba(239, 68, 68, 0.5)',
                           color: '#fca5a5', padding: '3px 10px', borderRadius: 16, fontSize: '0.72rem', fontWeight: 800
                         }}>
-                          <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 8px #ef4444' }} />
+                          <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#ef4444' }} />
                           <span>{eventBadge}</span>
                         </div>
                       )}
@@ -2040,7 +2344,7 @@ const generateUUID = () => {
                                 width: '100%', padding: '7px 10px', borderRadius: 6,
                                 border: focusedFieldId === f.id ? `2px solid ${primaryColor}` : '1px solid #cbd5e1',
                                 boxShadow: focusedFieldId === f.id ? `0 0 0 3px ${primaryColor}30` : 'none',
-                                fontSize: '0.78rem', outline: 'none', transition: 'all 0.2s ease', background: '#fff'
+                                fontSize: '0.78rem', outline: 'none', background: '#fff'
                               }}
                             >
                               <option value="">Select option…</option>
@@ -2058,7 +2362,7 @@ const generateUUID = () => {
                                 width: '100%', padding: '7px 10px', borderRadius: 6,
                                 border: focusedFieldId === f.id ? `2px solid ${primaryColor}` : '1px solid #cbd5e1',
                                 boxShadow: focusedFieldId === f.id ? `0 0 0 3px ${primaryColor}30` : 'none',
-                                fontSize: '0.78rem', outline: 'none', transition: 'all 0.2s ease'
+                                fontSize: '0.78rem', outline: 'none'
                               }}
                             />
                           )}
@@ -2081,28 +2385,30 @@ const generateUUID = () => {
               </>
             )}
 
-            {/* RICH FOOTER WITH SOCIAL LINKS */}
-            <div
-              onClick={() => { setSelectedSectionId('footer'); setWorkspaceMode('build'); }}
-              style={{
-                padding: '20px 24px', background: '#0f172a', color: '#94a3b8',
-                borderTop: '1px solid #334155', display: 'flex', alignItems: 'center',
-                justifyContent: 'space-between', fontSize: '0.78rem', cursor: 'pointer',
-                border: selectedSectionId === 'footer' && workspaceMode === 'build' ? '2px solid #4f46e5' : 'none'
-              }}
-            >
-              <div>
-                <div style={{ color: '#ffffff', fontWeight: 800, fontSize: '0.85rem' }}>{brandName}</div>
-                <div style={{ marginTop: 2 }}>{copyrightText} • <a href={privacyUrl} target="_blank" rel="noreferrer" style={{ color: '#818cf8', textDecoration: 'none' }}>Privacy Policy</a></div>
-              </div>
+            {/* RICH FOOTER WITH SOCIAL LINKS (only for visual template layouts) */}
+            {!isCustomHtmlMode && (
+              <div
+                onClick={() => { setSelectedSectionId('footer'); setWorkspaceMode('build'); }}
+                style={{
+                  padding: '20px 24px', background: '#0f172a', color: '#94a3b8',
+                  borderTop: '1px solid #334155', display: 'flex', alignItems: 'center',
+                  justifyContent: 'space-between', fontSize: '0.78rem', cursor: 'pointer',
+                  border: selectedSectionId === 'footer' && workspaceMode === 'build' ? '2px solid #4f46e5' : 'none'
+                }}
+              >
+                <div>
+                  <div style={{ color: '#ffffff', fontWeight: 800, fontSize: '0.85rem' }}>{brandName}</div>
+                  <div style={{ marginTop: 2 }}>{copyrightText} • <a href={privacyUrl} target="_blank" rel="noreferrer" style={{ color: '#818cf8', textDecoration: 'none' }}>Privacy Policy</a></div>
+                </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                {linkedinUrl && <a href={linkedinUrl} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><LinkedinIcon size={16} /></a>}
-                {twitterUrl && <a href={twitterUrl} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><TwitterIcon size={16} /></a>}
-                {youtubeUrl && <a href={youtubeUrl} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><YoutubeIcon size={16} /></a>}
-                {websiteUrl && <a href={websiteUrl} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><Globe size={16} /></a>}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  {linkedinUrl && <a href={linkedinUrl} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><LinkedinIcon size={16} /></a>}
+                  {twitterUrl && <a href={twitterUrl} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><TwitterIcon size={16} /></a>}
+                  {youtubeUrl && <a href={youtubeUrl} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><YoutubeIcon size={16} /></a>}
+                  {websiteUrl && <a href={websiteUrl} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><Globe size={16} /></a>}
+                </div>
               </div>
-            </div>
+            )}
 
           </div>
         </div>

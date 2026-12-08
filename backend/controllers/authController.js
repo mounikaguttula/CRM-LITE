@@ -269,7 +269,7 @@ const resetPassword = async (req, res, next) => {
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
 
-    const { error } = await dbClient
+    const { data: updatedUser, error } = await dbClient
       .from('users')
       .update({
         password_hash: passwordHash,
@@ -277,10 +277,16 @@ const resetPassword = async (req, res, next) => {
         password_reset_expires_at: null,
         updated_at: new Date().toISOString(),
       })
-      .eq('id', userId);
+      .eq('id', userId)
+      .select('email, first_name, organization(organization_name)')
+      .maybeSingle();
 
     if (error) {
       return errorResponse(res, `Failed to update password: ${error.message}`, 400);
+    }
+
+    if (!updatedUser?.email) {
+      return errorResponse(res, 'User record not found after password update.', 404);
     }
 
     await auditService.revokeUserSessions({
@@ -289,7 +295,22 @@ const resetPassword = async (req, res, next) => {
       reason: 'PASSWORD_RESET',
     });
 
-    return successResponse(res, null, 'Password reset successfully.');
+    let confirmationEmailSent = true;
+    try {
+      await emailService.sendPasswordResetConfirmationEmail(
+        updatedUser.email,
+        updatedUser.first_name,
+        updatedUser.organization?.organization_name
+      );
+    } catch (mailErr) {
+      confirmationEmailSent = false;
+      console.error(
+        `[resetPassword] Password updated for user ${userId}, but confirmation email failed:`,
+        mailErr.message
+      );
+    }
+
+    return successResponse(res, { confirmationEmailSent }, 'Password reset successfully.');
   } catch (err) {
     next(err);
   }

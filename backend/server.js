@@ -50,10 +50,24 @@ const allowedOrigins = process.env.CLIENT_URL
   ? (isProduction ? [process.env.CLIENT_URL] : [process.env.CLIENT_URL, ...devOrigins])
   : (isProduction ? false : devOrigins);
 
-app.use(cors({
+const defaultCors = cors({
   origin: allowedOrigins,
   credentials: true,
-}));
+});
+
+const publicCors = cors({
+  origin: '*',
+  credentials: false,
+  methods: ['GET', 'POST', 'OPTIONS'],
+  allowedHeaders: ['Content-Type'],
+});
+
+// Allow external browser forms to POST to /api/public/* without weakening authenticated CORS
+app.use('/api/public', publicCors);
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/public')) return next();
+  return defaultCors(req, res, next);
+});
 
 // Rate Limiters
 const authLimiter = rateLimit({

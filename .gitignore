@@ -32,3 +32,5 @@ scratch.js
 scratch.*
 report.json
 report.md
+backend/tests/
+backend/migrations/

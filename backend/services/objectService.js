@@ -15,7 +15,49 @@ const {
 
 // Helper to validate UUID format to prevent PostgreSQL syntax errors
 const isUuid = (val) => Boolean(val && typeof val === 'string' && /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.test(val.trim()));
+const FETCH_PAGE_SIZE = 1000;
+const ID_CHUNK_SIZE = 100;
 
+/**
+ * Fetches all rows past Supabase's 1,000-row limit.
+ * Safe with unit-test query mocks that do not implement .range().
+ */
+const fetchAllRows = async (buildQuery) => {
+  const firstQuery = buildQuery();
+  if (typeof firstQuery.range !== 'function') {
+    const { data, error } = await firstQuery;
+    if (error) throw error;
+    return data || [];
+  }
+  const out = [];
+  for (let from = 0; ; from += FETCH_PAGE_SIZE) {
+    const q = from === 0 ? firstQuery : buildQuery();
+    const { data, error } = await q.range(from, from + FETCH_PAGE_SIZE - 1);
+    if (error) throw error;
+    const batch = data || [];
+    out.push(...batch);
+    if (batch.length < FETCH_PAGE_SIZE) break;
+  }
+  return out;
+};
+
+/**
+ * Fetches rows by an array of IDs in chunks of 100 to prevent PostgREST HTTP 414 errors.
+ */
+const fetchByIdsInChunks = async (ids, buildChunkQuery) => {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const chunks = [];
+  for (let i = 0; i < ids.length; i += ID_CHUNK_SIZE) {
+    chunks.push(ids.slice(i, i + ID_CHUNK_SIZE));
+  }
+  const results = await Promise.all(chunks.map((chunk) => buildChunkQuery(chunk)));
+  const out = [];
+  for (const r of results) {
+    if (r?.error) throw r.error;
+    if (Array.isArray(r?.data)) out.push(...r.data);
+  }
+  return out;
+};
 const cleanImportValue = (val) => {
   if (val === null || val === undefined) return '';
   let str = String(val).trim();
@@ -57,13 +99,13 @@ const getNormalizedKeys = (val) => {
       const exp5 = num.toExponential(5).toUpperCase();
       keys.add(exp5);
       keys.add(exp5.toLowerCase());
-    } catch (e) {}
+    } catch (e) { }
     try {
       if (Number.isInteger(num)) {
         const intStr = BigInt(Math.round(num)).toString().toLowerCase();
         keys.add(intStr);
       }
-    } catch (e) {}
+    } catch (e) { }
   }
   return Array.from(keys);
 };
@@ -304,14 +346,22 @@ const resolveParentByName = async (nameInput, targetObjectKey, organizationId, f
 
   const cleanName = nameInput.trim().toLowerCase();
 
-  const { data: rows, error } = await dbClient
-    .from('universal_table')
-    .select('id, name, data')
-    .eq('object_type_id', targetDef.id)
-    .eq('organization_id', organizationId)
-    .eq('is_deleted', false);
+  let rows;
+  try {
+    rows = await fetchAllRows(() =>
+      dbClient
+        .from('universal_table')
+        .select('id, name, data')
+        .eq('object_type_id', targetDef.id)
+        .eq('organization_id', organizationId)
+        .eq('is_deleted', false)
+        .order('id', { ascending: true })
+    );
+  } catch (err) {
+    return null;
+  }
 
-  if (error || !rows || rows.length === 0) return null;
+  if (!rows || rows.length === 0) return null;
 
   const matches = rows.filter((r) => {
     const rName = String(r.name || r.data?.name || r.data?.company_name || r.data?.contact_name || '').trim().toLowerCase();
@@ -325,7 +375,7 @@ const resolveParentByName = async (nameInput, targetObjectKey, organizationId, f
     };
   }
 
-  return null;
+  return matches.length === 1 ? matches[0] : null;
 };
 
 // Supported Aliases for Company and Contact payload keys (in ID precedence order)
@@ -1082,7 +1132,7 @@ const objectService = {
       };
     }
 
-        // Metadata-driven Date and DateTime normalization
+    // Metadata-driven Date and DateTime normalization
     for (const field of fields) {
       const fName = field.name;
       const fType = String(field.type || field.field_type || '').toLowerCase();
@@ -1508,7 +1558,7 @@ const objectService = {
     const finalResolvedName = name || existing.name || customData.name || 'Untitled';
     customData.name = finalResolvedName;
 
-        // Metadata-driven Date and DateTime normalization on update
+    // Metadata-driven Date and DateTime normalization on update
     for (const field of fields) {
       const fName = field.name;
       const fType = String(field.type || field.field_type || '').toLowerCase();
@@ -1998,12 +2048,14 @@ const objectService = {
       };
     });
 
-    // 3. Perform bulk DB queries for relationship lookups (parallelized)
+    // 3. Perform bulk DB queries for relationship lookups (parallelized, paginated & chunked)
     const companyByIdMap = new Map();
     const contactByIdMap = new Map();
     const companyByNameMap = new Map();
     const companyByExternalIdMap = new Map();
     const contactByNameMap = new Map();
+    const contactByExternalIdMap = new Map();
+    const contactByEmailMap = new Map();
     const segmentByIdMap = new Map();
     const segmentByNameMap = new Map();
     const segmentByExternalIdMap = new Map();
@@ -2037,204 +2089,238 @@ const objectService = {
       });
     });
 
-    // Build all relationship lookup promises upfront, then execute in parallel
     const relationshipPromises = [];
 
-    // Generic lookups batch query by UUID
+    // Generic lookups batch query by UUID (chunked)
     if (genericLookupUuidsSet.size > 0) {
       const validLookupUuids = Array.from(genericLookupUuidsSet).filter(isUuid);
       if (validLookupUuids.length > 0) {
         relationshipPromises.push(
-          dbClient
-            .from('universal_table')
-            .select('id, organization_id, object_type_id, name, data, is_deleted')
-            .in('id', validLookupUuids)
-            .then(({ data: rows }) => {
-              (rows || []).forEach((r) => genericLookupByIdMap.set(r.id, r));
-            })
+          fetchByIdsInChunks(validLookupUuids, (chunk) =>
+            dbClient
+              .from('universal_table')
+              .select('id, organization_id, object_type_id, name, data, is_deleted')
+              .in('id', chunk)
+          ).then((rows) => {
+            rows.forEach((r) => genericLookupByIdMap.set(r.id, r));
+          })
         );
         relationshipPromises.push(
-          dbClient
-            .from('users')
-            .select('id, organization_id')
-            .in('id', validLookupUuids)
-            .then(({ data: rows }) => {
-              (rows || []).forEach((u) => {
-                if (!genericLookupByIdMap.has(u.id)) {
-                  genericLookupByIdMap.set(u.id, {
-                    id: u.id,
-                    organization_id: u.organization_id,
-                    object_type_id: 'user',
-                    is_deleted: false
-                  });
-                }
-              });
-            })
-        );
-      }
-    }
-
-    // Generic lookups batch query by Name per target object type
-    if (genericLookupNamesByTargetMap.size > 0) {
-      for (const [targetObjId, nameSet] of genericLookupNamesByTargetMap.entries()) {
-        relationshipPromises.push(
-          dbClient
-            .from('universal_table')
-            .select('id, organization_id, object_type_id, name, data, is_deleted')
-            .eq('organization_id', organizationId)
-            .eq('object_type_id', targetObjId)
-            .eq('is_deleted', false)
-            .then(({ data: rows }) => {
-              (rows || []).forEach((r) => {
-                genericLookupByIdMap.set(r.id, r);
-                const rName = r.name || r.data?.name || r.data?.title || '';
-                getNormalizedKeys(rName).forEach((k) => {
-                  const mapKey = `${targetObjId}:${k}`;
-                  if (!genericLookupByNameMap.has(mapKey)) genericLookupByNameMap.set(mapKey, []);
-                  const list = genericLookupByNameMap.get(mapKey);
-                  if (!list.some((e) => e.id === r.id)) list.push(r);
+          fetchByIdsInChunks(validLookupUuids, (chunk) =>
+            dbClient
+              .from('users')
+              .select('id, organization_id')
+              .in('id', chunk)
+          ).then((rows) => {
+            rows.forEach((u) => {
+              if (!genericLookupByIdMap.has(u.id)) {
+                genericLookupByIdMap.set(u.id, {
+                  id: u.id,
+                  organization_id: u.organization_id,
+                  object_type_id: 'user',
+                  is_deleted: false
                 });
-              });
-            })
+              }
+            });
+          })
         );
       }
     }
 
-    // Company ID lookup
+    // Generic lookups batch query by Name per target object type (paginated)
+    if (genericLookupNamesByTargetMap.size > 0) {
+      for (const [targetObjId] of genericLookupNamesByTargetMap.entries()) {
+        relationshipPromises.push(
+          fetchAllRows(() =>
+            dbClient
+              .from('universal_table')
+              .select('id, organization_id, object_type_id, name, data, is_deleted')
+              .eq('organization_id', organizationId)
+              .eq('object_type_id', targetObjId)
+              .eq('is_deleted', false)
+              .order('id', { ascending: true })
+          ).then((rows) => {
+            rows.forEach((r) => {
+              genericLookupByIdMap.set(r.id, r);
+              const rName = r.name || r.data?.name || r.data?.title || '';
+              getNormalizedKeys(rName).forEach((k) => {
+                const mapKey = `${targetObjId}:${k}`;
+                if (!genericLookupByNameMap.has(mapKey)) genericLookupByNameMap.set(mapKey, []);
+                const list = genericLookupByNameMap.get(mapKey);
+                if (!list.some((e) => e.id === r.id)) list.push(r);
+              });
+            });
+          })
+        );
+      }
+    }
+
+    // Company ID lookup (chunked)
     if (companyIdsSet.size > 0) {
       const validUuids = Array.from(companyIdsSet).filter(id => isUuid(id));
       if (validUuids.length > 0) {
         relationshipPromises.push(
-          dbClient
-            .from('universal_table')
-            .select('id, organization_id, object_type_id, name, data, is_deleted')
-            .in('id', validUuids)
-            .then(({ data: rows }) => {
-              (rows || []).forEach(r => companyByIdMap.set(r.id, r));
-            })
+          fetchByIdsInChunks(validUuids, (chunk) =>
+            dbClient
+              .from('universal_table')
+              .select('id, organization_id, object_type_id, name, data, is_deleted')
+              .in('id', chunk)
+          ).then((rows) => {
+            rows.forEach(r => companyByIdMap.set(r.id, r));
+          })
         );
       }
     }
 
-    // Contact ID lookup
+    // Contact ID lookup (chunked)
     if (contactIdsSet.size > 0) {
       const validUuids = Array.from(contactIdsSet).filter(id => isUuid(id));
       if (validUuids.length > 0) {
         relationshipPromises.push(
-          dbClient
-            .from('universal_table')
-            .select('id, organization_id, object_type_id, name, data, is_deleted')
-            .in('id', validUuids)
-            .then(({ data: rows }) => {
-              (rows || []).forEach(r => contactByIdMap.set(r.id, r));
-            })
+          fetchByIdsInChunks(validUuids, (chunk) =>
+            dbClient
+              .from('universal_table')
+              .select('id, organization_id, object_type_id, name, data, is_deleted')
+              .in('id', chunk)
+          ).then((rows) => {
+            rows.forEach(r => contactByIdMap.set(r.id, r));
+          })
         );
       }
     }
 
-    // Segment ID lookup
+    // Segment ID lookup (chunked)
     if (segmentIdsSet.size > 0) {
       const validUuids = Array.from(segmentIdsSet).filter(id => isUuid(id));
       if (validUuids.length > 0) {
         relationshipPromises.push(
-          dbClient
-            .from('universal_table')
-            .select('id, organization_id, object_type_id, name, data, is_deleted')
-            .in('id', validUuids)
-            .then(({ data: rows }) => {
-              (rows || []).forEach(r => segmentByIdMap.set(r.id, r));
-            })
+          fetchByIdsInChunks(validUuids, (chunk) =>
+            dbClient
+              .from('universal_table')
+              .select('id, organization_id, object_type_id, name, data, is_deleted')
+              .in('id', chunk)
+          ).then((rows) => {
+            rows.forEach(r => segmentByIdMap.set(r.id, r));
+          })
         );
       }
     }
 
-    // Company Name and External ID lookup
+    // Company Name and External ID lookup (paginated)
     if ((companyNamesSet.size > 0 || companyIdsSet.size > 0) && companyObjectType) {
       relationshipPromises.push(
-        dbClient
-          .from('universal_table')
-          .select('id, organization_id, object_type_id, name, data, is_deleted')
-          .eq('organization_id', organizationId)
-          .eq('object_type_id', companyObjectType.id)
-          .eq('is_deleted', false)
-          .then(({ data: rows }) => {
-            (rows || []).forEach(r => {
-              companyByIdMap.set(r.id, r);
+        fetchAllRows(() =>
+          dbClient
+            .from('universal_table')
+            .select('id, organization_id, object_type_id, name, data, is_deleted')
+            .eq('organization_id', organizationId)
+            .eq('object_type_id', companyObjectType.id)
+            .eq('is_deleted', false)
+            .order('id', { ascending: true })
+        ).then((rows) => {
+          rows.forEach(r => {
+            companyByIdMap.set(r.id, r);
 
-              const nameVal = r.name || r.data?.name || r.data?.company_name || '';
-              getNormalizedKeys(nameVal).forEach(k => {
-                if (!companyByNameMap.has(k)) companyByNameMap.set(k, []);
-                const list = companyByNameMap.get(k);
-                if (!list.some(e => e.id === r.id)) list.push(r);
-              });
-
-              const extIdVal = r.data?.record_id__c ?? r.data?.external_id ?? '';
-              getNormalizedKeys(extIdVal).forEach(k => {
-                if (!companyByExternalIdMap.has(k)) companyByExternalIdMap.set(k, []);
-                const list = companyByExternalIdMap.get(k);
-                if (!list.some(e => e.id === r.id)) list.push(r);
-              });
+            const nameVal = r.name || r.data?.name || r.data?.company_name || '';
+            getNormalizedKeys(nameVal).forEach(k => {
+              if (!companyByNameMap.has(k)) companyByNameMap.set(k, []);
+              const list = companyByNameMap.get(k);
+              if (!list.some(e => e.id === r.id)) list.push(r);
             });
-          })
+
+            const extIdVal = r.data?.record_id__c ?? r.data?.external_id ?? r.data?.hubspot_record_id ?? '';
+            getNormalizedKeys(extIdVal).forEach(k => {
+              if (!companyByExternalIdMap.has(k)) companyByExternalIdMap.set(k, []);
+              const list = companyByExternalIdMap.get(k);
+              if (!list.some(e => e.id === r.id)) list.push(r);
+            });
+          });
+        })
       );
     }
 
-    // Contact Name lookup
-    if (contactNamesSet.size > 0 && contactObjectType) {
+    // Contact Name, Email, and External ID lookup (paginated)
+    if ((contactNamesSet.size > 0 || contactIdsSet.size > 0) && contactObjectType) {
       relationshipPromises.push(
-        dbClient
-          .from('universal_table')
-          .select('id, organization_id, object_type_id, name, data, is_deleted')
-          .eq('organization_id', organizationId)
-          .eq('object_type_id', contactObjectType.id)
-          .eq('is_deleted', false)
-          .then(({ data: rows }) => {
-            (rows || []).forEach(r => {
-              const rName = String(r.name || r.data?.name || r.data?.contact_name || '').trim().toLowerCase();
-              if (contactNamesSet.has(rName)) {
-                if (!contactByNameMap.has(rName)) contactByNameMap.set(rName, []);
-                contactByNameMap.get(rName).push(r);
-              }
+        fetchAllRows(() =>
+          dbClient
+            .from('universal_table')
+            .select('id, organization_id, object_type_id, name, data, is_deleted')
+            .eq('organization_id', organizationId)
+            .eq('object_type_id', contactObjectType.id)
+            .eq('is_deleted', false)
+            .order('id', { ascending: true })
+        ).then((rows) => {
+          rows.forEach(r => {
+            contactByIdMap.set(r.id, r);
+
+            const nameVal = r.name || r.data?.name || r.data?.contact_name || '';
+            getNormalizedKeys(nameVal).forEach(k => {
+              if (!contactByNameMap.has(k)) contactByNameMap.set(k, []);
+              const list = contactByNameMap.get(k);
+              if (!list.some(e => e.id === r.id)) list.push(r);
             });
-          })
-      );
-    }
 
-    // Segment Name and External ID lookup
-    if ((segmentNamesSet.size > 0 || segmentIdsSet.size > 0) && segmentObjectType) {
-      relationshipPromises.push(
-        dbClient
-          .from('universal_table')
-          .select('id, organization_id, object_type_id, name, data, is_deleted')
-          .eq('organization_id', organizationId)
-          .eq('object_type_id', segmentObjectType.id)
-          .eq('is_deleted', false)
-          .then(({ data: rows }) => {
-            (rows || []).forEach(r => {
-              segmentByIdMap.set(r.id, r);
-
-              const nameVal = r.name || r.data?.name || '';
-              getNormalizedKeys(nameVal).forEach(k => {
-                if (!segmentByNameMap.has(k)) segmentByNameMap.set(k, []);
-                const list = segmentByNameMap.get(k);
-                if (!list.some(e => e.id === r.id)) list.push(r);
-              });
-
-              const extIds = [
-                r.data?.record_id__c,
-                r.data?.external_id,
-                r.data?.hubspot_segment_id,
-                r.data?.hubspot_list_id
-              ].filter(Boolean);
-              extIds.forEach(extIdVal => {
+            [r.data?.record_id__c, r.data?.external_id, r.data?.hubspot_record_id, r.data?.hubspot_reference_id]
+              .filter(Boolean)
+              .forEach(extIdVal => {
                 getNormalizedKeys(extIdVal).forEach(k => {
-                  if (!segmentByExternalIdMap.has(k)) segmentByExternalIdMap.set(k, []);
-                  const list = segmentByExternalIdMap.get(k);
+                  if (!contactByExternalIdMap.has(k)) contactByExternalIdMap.set(k, []);
+                  const list = contactByExternalIdMap.get(k);
                   if (!list.some(e => e.id === r.id)) list.push(r);
                 });
               });
+
+            [r.data?.email, r.data?.work_email, r.data?.primary_email]
+              .filter(Boolean)
+              .forEach(emailVal => {
+                const normEmail = String(emailVal).trim().toLowerCase();
+                if (!contactByEmailMap.has(normEmail)) contactByEmailMap.set(normEmail, []);
+                const list = contactByEmailMap.get(normEmail);
+                if (!list.some(e => e.id === r.id)) list.push(r);
+              });
+          });
+        })
+      );
+    }
+
+    // Segment Name and External ID lookup (paginated)
+    if ((segmentNamesSet.size > 0 || segmentIdsSet.size > 0) && segmentObjectType) {
+      relationshipPromises.push(
+        fetchAllRows(() =>
+          dbClient
+            .from('universal_table')
+            .select('id, organization_id, object_type_id, name, data, is_deleted')
+            .eq('organization_id', organizationId)
+            .eq('object_type_id', segmentObjectType.id)
+            .eq('is_deleted', false)
+            .order('id', { ascending: true })
+        ).then((rows) => {
+          rows.forEach(r => {
+            segmentByIdMap.set(r.id, r);
+
+            const nameVal = r.name || r.data?.name || '';
+            getNormalizedKeys(nameVal).forEach(k => {
+              if (!segmentByNameMap.has(k)) segmentByNameMap.set(k, []);
+              const list = segmentByNameMap.get(k);
+              if (!list.some(e => e.id === r.id)) list.push(r);
             });
-          })
+
+            const extIds = [
+              r.data?.record_id__c,
+              r.data?.external_id,
+              r.data?.hubspot_segment_id,
+              r.data?.hubspot_list_id
+            ].filter(Boolean);
+            extIds.forEach(extIdVal => {
+              getNormalizedKeys(extIdVal).forEach(k => {
+                if (!segmentByExternalIdMap.has(k)) segmentByExternalIdMap.set(k, []);
+                const list = segmentByExternalIdMap.get(k);
+                if (!list.some(e => e.id === r.id)) list.push(r);
+              });
+            });
+          });
+        })
       );
     }
 
@@ -2322,74 +2408,16 @@ const objectService = {
       return '';
     };
 
-    // Load existing records for duplicate checking and candidate matching.
-    // PostgREST/Supabase defaults to a max of 1000 rows. In organizations with thousands of records,
-    // we also explicitly query for any UUIDs and external IDs present in the incoming import batch
-    // to guarantee they are never missed due to pagination limits.
-    const incomingInternalUuids = Array.from(new Set(
-      recordsArray.map(r => getRawRowInternalId(r)).filter(id => id && isUuid(id))
-    ));
-    const incomingExternalIds = Array.from(new Set(
-      recordsArray.map(r => getRowExternalId(r)).filter(id => id && String(id).trim() !== '' && !isPlaceholder(String(id)))
-    ));
-    const incomingEmails = isContactObject ? Array.from(new Set(
-      recordsArray.map(r => String(r.email || (r.data && r.data.email) || '').trim().toLowerCase()).filter(Boolean)
-    )) : [];
-    const incomingNames = (isSegmentObject || isCompanyObject) ? Array.from(new Set(
-      recordsArray.map(r => String(r.name || r.company_name || r.segment_name || (r.data && r.data.name) || '').trim().toLowerCase()).filter(Boolean)
-    )) : [];
-    const incomingSegmentIds = isSegmentObject ? Array.from(new Set(
-      recordsArray.map(r => String(r.hubspot_segment_id || (r.data && r.data.hubspot_segment_id) || '').trim().toLowerCase()).filter(Boolean)
-    )) : [];
-
-    // Fetch existing records for matching & duplicate checks:
-    // 1. All existing records for this object type
-    // 2. Targeted ID & external ID queries to ensure complete coverage beyond default limits
-    const [allExistingRes, targetedIdRes, targetedExtRes] = await Promise.all([
+    // Fetch ALL existing records for this object type (paginated past Supabase's 1,000-row cap)
+    const allExistingObjRows = await fetchAllRows(() =>
       dbClient
         .from('universal_table')
         .select('id, organization_id, object_type_id, name, status, owner_id, parent_id, secondary_parent_id, data, is_deleted')
         .eq('organization_id', organizationId)
         .eq('object_type_id', objDef.id)
-        .eq('is_deleted', false),
-      incomingInternalUuids.length > 0
-        ? dbClient
-            .from('universal_table')
-            .select('id, organization_id, object_type_id, name, status, owner_id, parent_id, secondary_parent_id, data, is_deleted')
-            .eq('organization_id', organizationId)
-            .eq('object_type_id', objDef.id)
-            .eq('is_deleted', false)
-            .in('id', incomingInternalUuids)
-        : Promise.resolve({ data: [] }),
-      incomingExternalIds.length > 0
-        ? dbClient
-            .from('universal_table')
-            .select('id, organization_id, object_type_id, name, status, owner_id, parent_id, secondary_parent_id, data, is_deleted')
-            .eq('organization_id', organizationId)
-            .eq('object_type_id', objDef.id)
-            .eq('is_deleted', false)
-            .or(
-              incomingExternalIds
-                .map(ext => `data->>record_id__c.eq.${ext},data->>external_id.eq.${ext},data->>hubspot_record_id.eq.${ext},data->>hubspot_reference_id.eq.${ext}`)
-                .join(',')
-            )
-        : Promise.resolve({ data: [] }),
-    ]);
-
-    const existingRowsCombined = [
-      ...(allExistingRes.data || []),
-      ...(targetedIdRes.data || []),
-      ...(targetedExtRes.data || []),
-    ];
-    // Deduplicate combined rows by id
-    const seenRowIds = new Set();
-    const allExistingObjRows = [];
-    for (const r of existingRowsCombined) {
-      if (r && r.id && !seenRowIds.has(r.id)) {
-        seenRowIds.add(r.id);
-        allExistingObjRows.push(r);
-      }
-    }
+        .eq('is_deleted', false)
+        .order('id', { ascending: true })
+    );
 
     const existingRecordsByIdMap = new Map();
     const existingByExternalIdMap = new Map(); // normExtId -> Array<record>
@@ -2996,11 +3024,11 @@ const objectService = {
           // For custom objects, prioritize custom/business text fields over platform default 'name'
           const customFields = (fields || []).filter((f) => !f.is_system && f.name !== 'name');
           const titleField = customFields.find((f) => f.isTitle || f.is_title) ||
-                             customFields.find((f) => f.name === 'title' || f.name === 'subject' || f.name === 'label') ||
-                             customFields.find((f) => (f.type === 'text' || f.field_type === 'text') && (f.display_order === 1 || f.display_order === 0)) ||
-                             customFields.find((f) => (f.type === 'text' || f.field_type === 'text') && f.required) ||
-                             customFields.find((f) => f.type === 'text' || f.field_type === 'text') ||
-                             (fields || []).find((f) => f.name === 'name' || f.isTitle);
+            customFields.find((f) => f.name === 'title' || f.name === 'subject' || f.name === 'label') ||
+            customFields.find((f) => (f.type === 'text' || f.field_type === 'text') && (f.display_order === 1 || f.display_order === 0)) ||
+            customFields.find((f) => (f.type === 'text' || f.field_type === 'text') && f.required) ||
+            customFields.find((f) => f.type === 'text' || f.field_type === 'text') ||
+            (fields || []).find((f) => f.name === 'name' || f.isTitle);
 
           let candidate = cleanPayload.name || cleanPayload.title || cleanPayload.subject || (cleanPayload.data && cleanPayload.data.name);
           if (!candidate && titleField && cleanPayload[titleField.name]) {
@@ -3281,19 +3309,55 @@ const objectService = {
                 resolvedSecondaryName = secRow.name || secRow.data?.name || secRow.data?.contact_name || 'Contact';
               }
             } else {
-              const cleanContactName = token.trim().toLowerCase();
-              const matches = contactByNameMap.get(cleanContactName) || [];
-              if (matches.length > 1) {
-                throw { statusCode: 400, message: `Validation Error: Multiple Contacts found with the name '${token}'. Please provide Contact ID.` };
+              let matchedContacts = [];
+              let matchedBy = 'name';
+
+              // 1. Match by External ID (record_id__c / hubspot_record_id)
+              for (const k of getNormalizedKeys(token)) {
+                if (contactByExternalIdMap.has(k)) {
+                  matchedContacts = contactByExternalIdMap.get(k);
+                  matchedBy = 'external ID';
+                  break;
+                }
               }
-              if (matches.length === 1) {
-                resolvedContactIds.push(matches[0].id);
+
+              // 2. Match by Email
+              if (matchedContacts.length === 0) {
+                const emailKey = String(token).trim().toLowerCase();
+                if (contactByEmailMap.has(emailKey)) {
+                  matchedContacts = contactByEmailMap.get(emailKey);
+                  matchedBy = 'email';
+                }
+              }
+
+              // 3. Match by Name
+              if (matchedContacts.length === 0) {
+                for (const k of getNormalizedKeys(token)) {
+                  if (contactByNameMap.has(k)) {
+                    matchedContacts = contactByNameMap.get(k);
+                    matchedBy = 'name';
+                    break;
+                  }
+                }
+              }
+
+              if (matchedContacts.length > 1) {
+                throw {
+                  statusCode: 400,
+                  message: `Validation Error: Multiple Contacts found with ${matchedBy} '${token}'. Please provide Contact ID.`,
+                };
+              }
+              if (matchedContacts.length === 1) {
+                resolvedContactIds.push(matchedContacts[0].id);
                 if (!resolvedSecondaryName) {
-                  resolvedSecondaryName = matches[0].name || matches[0].data?.name || matches[0].data?.contact_name || token;
+                  resolvedSecondaryName = matchedContacts[0].name || matchedContacts[0].data?.name || matchedContacts[0].data?.contact_name || token;
                 }
               } else {
-                if (cleanKey.includes('deal') || cleanKey.includes('opportunity')) {
-                  throw { statusCode: 400, message: `Validation Error: Contact '${token}' was not found. Please provide a valid Contact Name or Contact ID.` };
+                if (cleanKey.includes('deal') || cleanKey.includes('opportunity') || isContactRequired) {
+                  throw {
+                    statusCode: 400,
+                    message: `Validation Error: Contact '${token}' was not found. Please provide a valid Contact Name, Email, or Contact ID.`,
+                  };
                 } else {
                   resolvedSecondaryName = token;
                 }
@@ -3624,12 +3688,15 @@ const objectService = {
       const segIds = validNewRows.map(r => r.data?.hubspot_segment_id).filter(Boolean);
       const listIds = validNewRows.map(r => r.data?.hubspot_list_id).filter(Boolean);
       if (segIds.length > 0 || listIds.length > 0) {
-        const { data: latestRows } = await dbClient
-          .from('universal_table')
-          .select('id, data')
-          .eq('organization_id', organizationId)
-          .eq('object_type_id', objDef.id)
-          .eq('is_deleted', false);
+        const latestRows = await fetchAllRows(() =>
+          dbClient
+            .from('universal_table')
+            .select('id, data')
+            .eq('organization_id', organizationId)
+            .eq('object_type_id', objDef.id)
+            .eq('is_deleted', false)
+            .order('id', { ascending: true })
+        );
 
         if (latestRows && latestRows.length > 0) {
           const latestSegMap = new Map();
@@ -3911,4 +3978,3 @@ const objectService = {
 };
 
 module.exports = objectService;
-

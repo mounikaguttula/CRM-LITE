@@ -317,6 +317,53 @@ function formatDateValue(val, isDateTime = null) {
   }
   return str;
 }
+const URL_FIELD_KEYWORDS = ['url', 'website', 'domain', 'linkedin', 'twitter', 'facebook', 'instagram', 'youtube', 'link'];
+
+const isUrlField = (fieldName = '', fieldType = '') => {
+  if (String(fieldType || '').toLowerCase() === 'url') return true;
+  const lower = String(fieldName || '').toLowerCase();
+  return URL_FIELD_KEYWORDS.some((kw) => lower.includes(kw));
+};
+
+const isUrlValue = (val) => {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.includes('@') || /\s/.test(trimmed)) return false;
+  return /^(https?:\/\/|www\.)\S+\.\S+/i.test(trimmed) || /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(trimmed);
+};
+
+const normalizeUrl = (raw) => {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+};
+
+function renderUrlLink(val) {
+  if (!val || !isUrlValue(String(val))) {
+    return <span style={{ color: C.dim }}>{val || '—'}</span>;
+  }
+  const strVal = String(val).trim();
+  return (
+    <a
+      href={normalizeUrl(strVal)}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 5,
+        color: '#2563eb',
+        fontWeight: 600,
+        textDecoration: 'underline',
+        wordBreak: 'break-all',
+      }}
+    >
+      {strVal}
+      <ExternalLink size={12} style={{ flexShrink: 0, opacity: 0.75 }} />
+    </a>
+  );
+}
 
 /* ─── Field Icon Helper ─── */
 function fieldIcon(fieldName, fieldType) {
@@ -2550,6 +2597,9 @@ function DetailPage({ recordId: propRecordId, objectTypeId: propObjectTypeId, on
         </a>
       );
     }
+    if (val && ((isUrlField(f.name, f.type) && isUrlValue(String(val))) || /^(https?:\/\/|www\.)/i.test(String(val).trim()))) {
+      return renderUrlLink(val);
+    }
 
     if (f.type === 'address' || fNameLower.includes('address') || fNameLower.includes('street')) {
       if (!val || val === '—') return <span style={{ fontWeight: 600, color: C.dim }}>—</span>;
@@ -2569,6 +2619,7 @@ function DetailPage({ recordId: propRecordId, objectTypeId: propObjectTypeId, on
         </div>
       );
     }
+
 
     const rawDisplayVal = val !== undefined && val !== null && val !== '' ? String(val) : '—';
     const displayVal = isUuid(rawDisplayVal)
@@ -3451,8 +3502,8 @@ function DetailPage({ recordId: propRecordId, objectTypeId: propObjectTypeId, on
                                     </span>
                                   )}
                                 </td>
-                                <td style={{ padding: '14px 16px', color: C.dim }}>
-                                  {comp.domain || comp.data?.domain || comp.data?.website || comp.website || '—'}
+                                <td style={{ padding: '14px 16px' }}>
+                                  {renderUrlLink(comp.domain || comp.data?.domain || comp.data?.website || comp.website)}
                                 </td>
                                 <td style={{ padding: '14px 16px', color: C.text }}>
                                   {comp.phone || comp.data?.phone || comp.city || comp.data?.city || '—'}
@@ -3944,7 +3995,7 @@ function DetailPage({ recordId: propRecordId, objectTypeId: propObjectTypeId, on
                                   <td style={{ padding: '14px 20px', textAlign: 'right' }}>
                                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                                       <Link to={`/workspace/object/contact/${ct.id}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '5px 10px', borderRadius: 8, background: '#f1f5f9', color: C.text, fontSize: 12, fontWeight: 700, textDecoration: 'none' }}>
-                                       View <ChevronRight size={14} />
+                                        View <ChevronRight size={14} />
                                       </Link>
                                       <button
                                         onClick={() => handleOpenRemoveSegmentContactModal(ct)}
@@ -4783,7 +4834,7 @@ function DetailPage({ recordId: propRecordId, objectTypeId: propObjectTypeId, on
           setShowSegmentImportModal(false);
           apiGet(`/api/segments/${recordId}/contacts`)
             .then((cts) => setSegmentContacts(Array.isArray(cts?.contacts) ? cts.contacts : (Array.isArray(cts) ? cts : [])))
-            .catch(() => {});
+            .catch(() => { });
           apiGet(`/api/segments/${recordId}`)
             .then((seg) => {
               if (seg) {
@@ -4797,7 +4848,7 @@ function DetailPage({ recordId: propRecordId, objectTypeId: propObjectTypeId, on
                 }));
               }
             })
-            .catch(() => {});
+            .catch(() => { });
         }}
       />
 
