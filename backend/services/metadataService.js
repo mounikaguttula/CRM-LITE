@@ -25,9 +25,6 @@ const STANDARD_LEAD_FIELDS = [
   { id: 'f_phone', name: 'phone', label: 'Phone Number', type: 'phone', isTitle: false },
   { id: 'f_company', name: 'company', label: 'Company Name', type: 'text', isTitle: false },
   { id: 'f_lead_source', name: 'lead_source', label: 'Lead Source', type: 'picklist', options: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], picklist_values: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], isTitle: false },
-  { id: 'f_platforms', name: 'platforms', label: 'Platforms', type: 'text', isTitle: false },
-  { id: 'f_source_page', name: 'source_page', label: 'Source Page', type: 'text', isTitle: false },
-  { id: 'f_topic', name: 'topic', label: 'Topic', type: 'text', isTitle: false },
   { id: 'f_description', name: 'description', label: 'Description', type: 'text', isTitle: false },
 ];
 
