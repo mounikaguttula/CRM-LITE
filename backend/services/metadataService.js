@@ -18,6 +18,19 @@ const PLATFORM_FIELDS = [
   { id: 'pf_updated_by', name: 'updated_by', label: 'Modified By', type: 'lookup', required: false, is_system: true, isTitle: false },
 ];
 
+const STANDARD_LEAD_FIELDS = [
+  { id: 'f_title', name: 'title', label: 'Job Title', type: 'text', isTitle: false },
+  { id: 'f_email', name: 'email', label: 'Email Address', type: 'email', isTitle: false },
+  { id: 'f_alternate_email', name: 'alternate_email', label: 'Alternate Email ID', type: 'email', isTitle: false },
+  { id: 'f_phone', name: 'phone', label: 'Phone Number', type: 'phone', isTitle: false },
+  { id: 'f_company', name: 'company', label: 'Company Name', type: 'text', isTitle: false },
+  { id: 'f_lead_source', name: 'lead_source', label: 'Lead Source', type: 'picklist', options: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], picklist_values: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], isTitle: false },
+  { id: 'f_platforms', name: 'platforms', label: 'Platforms', type: 'text', isTitle: false },
+  { id: 'f_source_page', name: 'source_page', label: 'Source Page', type: 'text', isTitle: false },
+  { id: 'f_topic', name: 'topic', label: 'Topic', type: 'text', isTitle: false },
+  { id: 'f_description', name: 'description', label: 'Description', type: 'text', isTitle: false },
+];
+
 // Extra field flags stored in field_definitions (new property names only, nothing renamed)
 const extraFieldFlags = (f) => ({
   is_unique: !!f.is_unique,
@@ -686,15 +699,7 @@ const metadataService = {
           { id: 'f_title', name: 'title', label: 'Title', type: 'text', isTitle: false },
         ];
       } else if (lowerKey.includes('lead')) {
-        businessFields = [
-          { id: 'f_title', name: 'title', label: 'Job Title', type: 'text', isTitle: false },
-          { id: 'f_email', name: 'email', label: 'Email Address', type: 'email', isTitle: false },
-          { id: 'f_alternate_email', name: 'alternate_email', label: 'Alternate Email ID', type: 'email', isTitle: false },
-          { id: 'f_phone', name: 'phone', label: 'Phone Number', type: 'phone', isTitle: false },
-          { id: 'f_company', name: 'company', label: 'Company Name', type: 'text', isTitle: false },
-          { id: 'f_lead_source', name: 'lead_source', label: 'Lead Source', type: 'picklist', options: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], picklist_values: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], isTitle: false },
-          { id: 'f_description', name: 'description', label: 'Description', type: 'text', isTitle: false },
-        ];
+        businessFields = STANDARD_LEAD_FIELDS.map((f) => ({ ...f }));
       } else if (lowerKey.includes('deal')) {
         businessFields = [
           { id: 'f_company', name: 'company_id', label: 'Company / Account', type: 'lookup', target: 'company', isTitle: false },
@@ -716,15 +721,7 @@ const metadataService = {
     // Ensure standard lead fields & company address fields are always present even if field_definitions table has partial rows
     const stdLowerKey = String(objectKey).toLowerCase();
     if (stdLowerKey.includes('lead')) {
-      const stdLeadFields = [
-        { id: 'f_title', name: 'title', label: 'Job Title', type: 'text', isTitle: false },
-        { id: 'f_email', name: 'email', label: 'Email Address', type: 'email', isTitle: false },
-        { id: 'f_alternate_email', name: 'alternate_email', label: 'Alternate Email ID', type: 'email', isTitle: false },
-        { id: 'f_phone', name: 'phone', label: 'Phone Number', type: 'phone', isTitle: false },
-        { id: 'f_company', name: 'company', label: 'Company Name', type: 'text', isTitle: false },
-        { id: 'f_lead_source', name: 'lead_source', label: 'Lead Source', type: 'picklist', options: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], picklist_values: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], isTitle: false },
-        { id: 'f_description', name: 'description', label: 'Description', type: 'text', isTitle: false },
-      ];
+      const stdLeadFields = STANDARD_LEAD_FIELDS.map((f) => ({ ...f }));
       stdLeadFields.forEach((slf) => {
         const hasField = businessFields.some((f) => {
           const fn = (f.name || f.api_name || '').toLowerCase();
@@ -1638,15 +1635,7 @@ const metadataService = {
             { id: 'f_title', name: 'title', label: 'Title', type: 'text', isTitle: false },
           ];
         } else if (lowerKey.includes('lead')) {
-          businessFields = [
-            { id: 'f_title', name: 'title', label: 'Job Title', type: 'text', isTitle: false },
-            { id: 'f_email', name: 'email', label: 'Email Address', type: 'email', isTitle: false },
-            { id: 'f_alternate_email', name: 'alternate_email', label: 'Alternate Email ID', type: 'email', isTitle: false },
-            { id: 'f_phone', name: 'phone', label: 'Phone Number', type: 'phone', isTitle: false },
-            { id: 'f_company', name: 'company', label: 'Company Name', type: 'text', isTitle: false },
-            { id: 'f_lead_source', name: 'lead_source', label: 'Lead Source', type: 'picklist', options: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], picklist_values: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], isTitle: false },
-            { id: 'f_description', name: 'description', label: 'Description', type: 'text', isTitle: false },
-          ];
+          businessFields = STANDARD_LEAD_FIELDS.map((f) => ({ ...f }));
         } else if (lowerKey.includes('deal')) {
           businessFields = [
             { id: 'f_company', name: 'company_id', label: 'Company / Account', type: 'lookup', target: 'company', isTitle: false },
@@ -1679,15 +1668,7 @@ const metadataService = {
       // Ensure standard lead fields & company address fields are always present even if field_definitions has partial rows
       const stdLowerObjKey = String(obj.api_name).toLowerCase();
       if (stdLowerObjKey.includes('lead')) {
-        const stdLeadFields = [
-          { id: 'f_title', name: 'title', label: 'Job Title', type: 'text', isTitle: false },
-          { id: 'f_email', name: 'email', label: 'Email Address', type: 'email', isTitle: false },
-          { id: 'f_alternate_email', name: 'alternate_email', label: 'Alternate Email ID', type: 'email', isTitle: false },
-          { id: 'f_phone', name: 'phone', label: 'Phone Number', type: 'phone', isTitle: false },
-          { id: 'f_company', name: 'company', label: 'Company Name', type: 'text', isTitle: false },
-          { id: 'f_lead_source', name: 'lead_source', label: 'Lead Source', type: 'picklist', options: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], picklist_values: ['QR Scan', 'Website', 'Referral', 'Cold Outbound', 'Partner', 'Trade Show', 'Webinar Registration', 'Form Submission', 'CSV Import', 'Netsuite PR', 'Other'], isTitle: false },
-          { id: 'f_description', name: 'description', label: 'Description', type: 'text', isTitle: false },
-        ];
+        const stdLeadFields = STANDARD_LEAD_FIELDS.map((f) => ({ ...f }));
         stdLeadFields.forEach((slf) => {
           const hasField = businessFields.some((f) => {
             const fn = (f.name || f.api_name || '').toLowerCase();
