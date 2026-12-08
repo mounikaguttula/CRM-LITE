@@ -8,6 +8,31 @@ const { successResponse } = require('../utils/response');
 
 const isUuid = (val) => Boolean(val && typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim()));
 
+const FETCH_PAGE_SIZE = 1000;
+
+/**
+ * Fetches all rows across Supabase's 1,000-row page limit.
+ * Falls back cleanly if a test mock query builder does not implement .range().
+ */
+const fetchAllRows = async (buildQuery) => {
+  const firstQuery = buildQuery();
+  if (typeof firstQuery.range !== 'function') {
+    const { data, error } = await firstQuery;
+    if (error) throw error;
+    return data || [];
+  }
+  const out = [];
+  for (let from = 0; ; from += FETCH_PAGE_SIZE) {
+    const q = from === 0 ? firstQuery : buildQuery();
+    const { data, error } = await q.range(from, from + FETCH_PAGE_SIZE - 1);
+    if (error) throw error;
+    const batch = data || [];
+    out.push(...batch);
+    if (batch.length < FETCH_PAGE_SIZE) break;
+  }
+  return out;
+};
+
 const segmentController = {
   /**
    * GET /api/segments
@@ -233,15 +258,16 @@ const segmentController = {
 
       const contactDefId = await segmentService.resolveContactObjectType(organizationId);
 
-      // Fetch contacts in organization to match by external ID, internal UUID, or email
-      const { data: contacts, error: cErr } = await dbClient
-        .from('universal_table')
-        .select('id, name, data')
-        .eq('organization_id', organizationId)
-        .eq('object_type_id', contactDefId)
-        .eq('is_deleted', false);
-
-      if (cErr) throw cErr;
+      // Fetch ALL contacts in organization (paginated past Supabase's 1,000-row cap)
+      const contacts = await fetchAllRows(() =>
+        dbClient
+          .from('universal_table')
+          .select('id, name, data')
+          .eq('organization_id', organizationId)
+          .eq('object_type_id', contactDefId)
+          .eq('is_deleted', false)
+          .order('id', { ascending: true })
+      );
 
       const contactById = new Map();
       const contactByExtId = new Map();
@@ -249,8 +275,9 @@ const segmentController = {
 
       (contacts || []).forEach((c) => {
         contactById.set(c.id, c);
-        const ext = c.data?.record_id__c || c.data?.external_id || c.data?.hubspot_record_id;
-        if (ext) contactByExtId.set(String(ext).trim().toLowerCase(), c);
+        [c.data?.record_id__c, c.data?.external_id, c.data?.hubspot_record_id, c.data?.hubspot_reference_id]
+          .filter(Boolean)
+          .forEach((ext) => contactByExtId.set(String(ext).trim().toLowerCase(), c));
         const em = c.data?.email || c.email;
         if (em) contactByEmail.set(String(em).trim().toLowerCase(), c);
       });

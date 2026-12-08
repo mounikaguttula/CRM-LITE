@@ -1,7 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { apiGet, apiPost } from '../../api/client';
-import { CheckCircle2, AlertTriangle, Calendar, Clock, Sparkles, Send, Globe, HelpCircle, Mail } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Calendar, Clock, Globe, HelpCircle, Mail } from 'lucide-react';
+
+const sanitizeCustomHtml = (rawHtml = '') => {
+  return String(rawHtml).replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+};
 
 const LinkedinIcon = ({ size = 18, color = 'currentColor' }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -38,8 +42,8 @@ function PublicFormPage() {
   const [globalErrorMsg, setGlobalErrorMsg] = useState('');
   const [focusedFieldId, setFocusedFieldId] = useState(null);
 
-  // Dynamic field responses state
   const [fieldValues, setFieldValues] = useState({});
+  const customHtmlContainerRef = useRef(null);
 
   useEffect(() => {
     fetchPublicForm();
@@ -48,6 +52,9 @@ function PublicFormPage() {
   const fetchPublicForm = async () => {
     setLoading(true);
     setNotFound(false);
+    setSubmittedSuccess(false);
+    setGlobalErrorMsg('');
+    setFormErrors({});
     try {
       const res = await apiGet(`/api/public/forms/${slug}`);
       if (res && res.data) {
@@ -126,6 +133,68 @@ function PublicFormPage() {
     return { valid: true };
   };
 
+  const activePresetLayout = (form?.appearance?.preset_layout || 'event_registration').toLowerCase();
+
+  useEffect(() => {
+    const container = customHtmlContainerRef.current;
+    if (!container || !form || activePresetLayout !== 'custom_html' || submittedSuccess) return;
+
+    const onCustomFormSubmit = async (event) => {
+      const formEl = event.target.closest('form');
+      if (!formEl) return;
+      event.preventDefault();
+
+      const collected = {};
+      const elements = formEl.querySelectorAll('input[name], select[name], textarea[name]');
+      elements.forEach((el) => {
+        const key = el.name.trim();
+        if (!key) return;
+        if (el.type === 'checkbox') {
+          collected[key] = el.checked ? (el.value || true) : false;
+        } else if (el.type === 'radio') {
+          if (el.checked) collected[key] = el.value;
+        } else {
+          collected[key] = el.value;
+        }
+      });
+
+      const emailKey = Object.keys(collected).find((k) => k.toLowerCase().includes('email'));
+      if (emailKey && collected[emailKey]) {
+        const emailCheck = validateEmailAddress(String(collected[emailKey]));
+        if (!emailCheck.valid) {
+          setGlobalErrorMsg(emailCheck.message);
+          return;
+        }
+      }
+
+      setSubmitting(true);
+      setGlobalErrorMsg('');
+      try {
+        const res = await apiPost(`/api/public/forms/${slug}/submit`, {
+          submitted_fields: collected,
+          utm_source: searchParams.get('utm_source') || searchParams.get('source') || 'Direct',
+          utm_medium: searchParams.get('utm_medium') || 'Web Form',
+          utm_campaign: searchParams.get('utm_campaign') || form.name,
+          referrer: document.referrer || '',
+        });
+
+        if (res.success) {
+          setSubmittedSuccess(true);
+          setSubmitMessage(res.message || form.appearance?.success_message || 'Thank you! Your response has been submitted.');
+        } else {
+          setGlobalErrorMsg(res.message || 'Submission failed. Please try again.');
+        }
+      } catch (err) {
+        setGlobalErrorMsg(err.message || 'An error occurred while submitting the form.');
+      } finally {
+        setSubmitting(false);
+      }
+    };
+
+    container.addEventListener('submit', onCustomFormSubmit);
+    return () => container.removeEventListener('submit', onCustomFormSubmit);
+  }, [form, activePresetLayout, submittedSuccess, slug, searchParams]);
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!form) return;
@@ -146,10 +215,9 @@ function PublicFormPage() {
       }
     });
 
-    // Check for duplicate Primary Email and Alternate Email ID
     const primaryEmailKey = Object.keys(fieldValues).find(k => ['email', 'work_email', 'primary_email'].includes(k.toLowerCase())) || 'email';
     const altEmailKey = Object.keys(fieldValues).find(k => ['alternate_email', 'alternate_email_id', 'secondary_email', 'alt_email'].includes(k.toLowerCase()));
-    
+
     if (primaryEmailKey && altEmailKey && fieldValues[primaryEmailKey] && fieldValues[altEmailKey]) {
       const pVal = String(fieldValues[primaryEmailKey]).trim().toLowerCase();
       const aVal = String(fieldValues[altEmailKey]).trim().toLowerCase();
@@ -243,10 +311,9 @@ function PublicFormPage() {
   const productBlock = headerContent.product_block || {};
   const faqs = headerContent.faqs || [];
   const footer = headerContent.footer || {};
-  const presetLayout = appearance.preset_layout || 'event_registration';
+  const presetLayout = activePresetLayout;
   const formTypeVal = (form.form_type || '').toLowerCase();
-  const presetLayoutVal = (appearance.preset_layout || '').toLowerCase();
-  const isWebinarForm = formTypeVal === 'webinar_registration' || presetLayoutVal === 'event_registration';
+  const isWebinarForm = formTypeVal === 'webinar_registration' || presetLayout === 'event_registration';
   const webinarContactEmail = headerContent.webinar_contact_email || form.webinar_contact_email || form.data?.webinar_contact_email || form.data?.header_content?.webinar_contact_email || '';
   const primaryColor = appearance.primary_color || '#4f46e5';
   const fontFamily = appearance.font_family || 'Inter';
@@ -290,20 +357,44 @@ function PublicFormPage() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 20, fontSize: '0.85rem', fontWeight: 700, color: '#475569' }}>
             {showNavLinks && (
               <>
-                {navLink1Text && <a href={navLink1Target} style={{ color: '#475569', textDecoration: 'none', transition: 'color 0.15s ease' }}>{navLink1Text}</a>}
-                {navLink2Text && <a href={navLink2Target} style={{ color: '#475569', textDecoration: 'none', transition: 'color 0.15s ease' }}>{navLink2Text}</a>}
+                {navLink1Text && <a href={navLink1Target} style={{ color: '#475569', textDecoration: 'none' }}>{navLink1Text}</a>}
+                {navLink2Text && <a href={navLink2Target} style={{ color: '#475569', textDecoration: 'none' }}>{navLink2Text}</a>}
               </>
             )}
-            {!submittedSuccess && (
-              <a href="#register" style={{ border: 'none', background: primaryColor, color: '#fff', borderRadius: 8, padding: '8px 18px', fontWeight: 800, fontSize: '0.82rem', textDecoration: 'none', transition: 'all 0.15s ease' }}>
+            {!submittedSuccess && presetLayout !== 'custom_html' && (
+              <a href="#register" style={{ border: 'none', background: primaryColor, color: '#fff', borderRadius: 8, padding: '8px 18px', fontWeight: 800, fontSize: '0.82rem', textDecoration: 'none' }}>
                 {appearance.submit_button_text || 'Register Now'}
               </a>
             )}
           </div>
         </div>
 
-        {presetLayout === 'split_layout' ? (
-          /* TRUE 50/50 SIDE-BY-SIDE SPLIT SCREEN VIEW */
+        {presetLayout === 'custom_html' ? (
+          <div style={{ maxWidth: 1140, margin: '0 auto', padding: '32px 20px' }}>
+            {submittedSuccess ? (
+              <div style={{ background: '#ffffff', borderRadius: borderRadius, padding: 40, textAlign: 'center', border: '1px solid #e2e8f0' }}>
+                <CheckCircle2 size={56} color="#16a34a" style={{ marginBottom: 16 }} />
+                <h4 style={{ margin: '0 0 10px', fontSize: '1.3rem', fontWeight: 800, color: '#0f172a' }}>Submission Confirmed!</h4>
+                <p style={{ color: '#475569', fontSize: '0.95rem', margin: 0 }}>{submitMessage}</p>
+              </div>
+            ) : (
+              <>
+                {globalErrorMsg && (
+                  <div style={{
+                    marginBottom: 16, padding: '12px 16px', borderRadius: 10, background: '#fef2f2',
+                    border: '1px solid #fca5a5', color: '#991b1b', fontSize: '0.88rem', fontWeight: 600
+                  }}>
+                    {globalErrorMsg}
+                  </div>
+                )}
+                <div
+                  ref={customHtmlContainerRef}
+                  dangerouslySetInnerHTML={{ __html: sanitizeCustomHtml(appearance.custom_html || '') }}
+                />
+              </>
+            )}
+          </div>
+        ) : presetLayout === 'split_layout' ? (
           <div style={{ maxWidth: 1140, margin: '0 auto', padding: '40px 20px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 36, alignItems: 'start' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
               <div style={{ display: 'flex', gap: 10 }}>
@@ -325,9 +416,7 @@ function PublicFormPage() {
               {learnItems.length > 0 && (
                 <div
                   id="learn"
-                  style={{ background: '#ffffff', borderRadius: borderRadius, padding: 24, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)', transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)' }}
-                  onMouseOver={(e) => { e.currentTarget.style.transform = 'translateY(-3px)'; e.currentTarget.style.boxShadow = '0 12px 24px rgba(0,0,0,0.08)'; }}
-                  onMouseOut={(e) => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.03)'; }}
+                  style={{ background: '#ffffff', borderRadius: borderRadius, padding: 24, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)' }}
                 >
                   <h3 style={{ margin: '0 0 14px', fontSize: '1.05rem', fontWeight: 800 }}>{learnItemsTitle}</h3>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -344,9 +433,7 @@ function PublicFormPage() {
               {speakers.length > 0 && (
                 <div
                   id="speakers"
-                  style={{ background: '#ffffff', borderRadius: borderRadius, padding: 24, border: '1px solid #e2e8f0', transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)' }}
-                  onMouseOver={(e) => { e.currentTarget.style.transform = 'translateY(-3px)'; e.currentTarget.style.boxShadow = '0 12px 24px rgba(0,0,0,0.08)'; }}
-                  onMouseOut={(e) => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = 'none'; }}
+                  style={{ background: '#ffffff', borderRadius: borderRadius, padding: 24, border: '1px solid #e2e8f0' }}
                 >
                   <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#0f172a', marginBottom: 16 }}>{speakersTitle}</div>
                   {speakers.map((spk, idx) => (
@@ -397,7 +484,7 @@ function PublicFormPage() {
                       style={{
                         display: 'inline-flex', alignItems: 'center', gap: 8,
                         color: primaryColor, fontWeight: 700, fontSize: '0.92rem',
-                        textDecoration: 'underline', transition: 'all 0.15s ease'
+                        textDecoration: 'underline'
                       }}
                     >
                       <Mail size={16} />
@@ -408,7 +495,7 @@ function PublicFormPage() {
               )}
             </div>
 
-            <div id="register" style={{ background: '#ffffff', borderRadius: borderRadius, padding: 32, border: '1px solid #e2e8f0', boxShadow: '0 10px 30px rgba(0,0,0,0.06)', position: 'sticky', top: 24, transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)' }}>
+            <div id="register" style={{ background: '#ffffff', borderRadius: borderRadius, padding: 32, border: '1px solid #e2e8f0', boxShadow: '0 10px 30px rgba(0,0,0,0.06)', position: 'sticky', top: 24 }}>
               <h3 style={{ margin: '0 0 20px', fontSize: '1.2rem', fontWeight: 800, color: '#0f172a', borderBottom: '1px solid #f1f5f9', paddingBottom: 12 }}>
                 {formCardTitle}
               </h3>
@@ -456,7 +543,7 @@ function PublicFormPage() {
                               width: '100%', padding: '10px 14px', borderRadius: 8,
                               border: errorMsg ? '2px solid #ef4444' : isFocused ? `2px solid ${primaryColor}` : '1px solid #cbd5e1',
                               boxShadow: isFocused ? `0 0 0 4px ${primaryColor}25` : 'none',
-                              fontSize: '0.88rem', outline: 'none', transition: 'all 0.2s ease', background: '#fff'
+                              fontSize: '0.88rem', outline: 'none', background: '#fff'
                             }}
                           />
                         ) : field.type === 'dropdown' ? (
@@ -469,7 +556,7 @@ function PublicFormPage() {
                               width: '100%', padding: '10px 14px', borderRadius: 8,
                               border: errorMsg ? '2px solid #ef4444' : isFocused ? `2px solid ${primaryColor}` : '1px solid #cbd5e1',
                               boxShadow: isFocused ? `0 0 0 4px ${primaryColor}25` : 'none',
-                              fontSize: '0.88rem', outline: 'none', background: '#fff', transition: 'all 0.2s ease'
+                              fontSize: '0.88rem', outline: 'none', background: '#fff'
                             }}
                           >
                             <option value="">Select option…</option>
@@ -489,7 +576,7 @@ function PublicFormPage() {
                               width: '100%', padding: '10px 14px', borderRadius: 8,
                               border: errorMsg ? '2px solid #ef4444' : isFocused ? `2px solid ${primaryColor}` : '1px solid #cbd5e1',
                               boxShadow: isFocused ? `0 0 0 4px ${primaryColor}25` : 'none',
-                              fontSize: '0.88rem', outline: 'none', transition: 'all 0.2s ease', background: '#fff'
+                              fontSize: '0.88rem', outline: 'none', background: '#fff'
                             }}
                           />
                         )}
@@ -506,10 +593,8 @@ function PublicFormPage() {
                       width: '100%', padding: '12px', borderRadius: borderRadius, border: 'none',
                       background: primaryColor, color: '#ffffff', fontWeight: 800, fontSize: '0.95rem',
                       cursor: submitting ? 'not-allowed' : 'pointer', marginTop: 8,
-                      boxShadow: `0 4px 14px ${primaryColor}40`, transition: 'all 0.2s ease'
+                      boxShadow: `0 4px 14px ${primaryColor}40`
                     }}
-                    onMouseOver={(e) => { e.currentTarget.style.transform = 'translateY(-1px)'; e.currentTarget.style.boxShadow = `0 6px 20px ${primaryColor}60`; }}
-                    onMouseOut={(e) => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = `0 4px 14px ${primaryColor}40`; }}
                   >
                     {submitting ? 'Submitting…' : `${appearance.submit_button_text || 'Register Now'} →`}
                   </button>
@@ -518,7 +603,6 @@ function PublicFormPage() {
             </div>
           </div>
         ) : (
-          /* EVENT REGISTRATION HEADER BANNER VIEW */
           <>
             <div style={{
               background: `radial-gradient(circle at 50% 20%, rgba(79, 70, 229, 0.45) 0%, rgba(15, 23, 42, 0.95) 75%), url(${heroBgImage}) center/cover`,
@@ -526,7 +610,7 @@ function PublicFormPage() {
             }}>
               <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginBottom: 16 }}>
                 {badges.map((b, i) => (
-                  <span key={i} style={{ background: primaryColor, color: '#ffffff', padding: '5px 14px', borderRadius: 20, fontSize: '0.78rem', fontWeight: 800, letterSpacing: 0.8, boxShadow: `0 4px 14px ${primaryColor}50` }}>
+                  <span key={i} style={{ background: primaryColor, color: '#ffffff', padding: '5px 14px', borderRadius: 20, fontSize: '0.78rem', fontWeight: 800, letterSpacing: 0.8 }}>
                     {b}
                   </span>
                 ))}
@@ -545,7 +629,7 @@ function PublicFormPage() {
                   display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center', gap: 20,
                   background: 'rgba(255, 255, 255, 0.08)', backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)',
                   border: '1px solid rgba(255, 255, 255, 0.2)', borderRadius: 16, padding: '12px 28px',
-                  boxShadow: '0 10px 30px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.2)', fontSize: '0.9rem', fontWeight: 700
+                  fontSize: '0.9rem', fontWeight: 700
                 }}>
                   {headerContent.event_date && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -565,7 +649,7 @@ function PublicFormPage() {
                       background: 'rgba(239, 68, 68, 0.2)', border: '1px solid rgba(239, 68, 68, 0.5)',
                       color: '#fca5a5', padding: '4px 12px', borderRadius: 20, fontSize: '0.78rem', fontWeight: 800
                     }}>
-                      <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 10px #ef4444' }} />
+                      <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444' }} />
                       <span>{headerContent.event_badge}</span>
                     </div>
                   )}
@@ -578,9 +662,7 @@ function PublicFormPage() {
                 {learnItems.length > 0 && (
                   <div
                     id="learn"
-                    style={{ background: '#ffffff', borderRadius: borderRadius, padding: 28, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)', transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)' }}
-                    onMouseOver={(e) => { e.currentTarget.style.transform = 'translateY(-3px)'; e.currentTarget.style.boxShadow = '0 12px 24px rgba(0,0,0,0.08)'; }}
-                    onMouseOut={(e) => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.03)'; }}
+                    style={{ background: '#ffffff', borderRadius: borderRadius, padding: 28, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)' }}
                   >
                     <h3 style={{ margin: '0 0 18px', fontSize: '1.1rem', fontWeight: 800, color: '#0f172a' }}>{learnItemsTitle}</h3>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -597,9 +679,7 @@ function PublicFormPage() {
                 {speakers.length > 0 && (
                   <div
                     id="speakers"
-                    style={{ background: '#ffffff', borderRadius: borderRadius, padding: 28, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)', transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)' }}
-                    onMouseOver={(e) => { e.currentTarget.style.transform = 'translateY(-3px)'; e.currentTarget.style.boxShadow = '0 12px 24px rgba(0,0,0,0.08)'; }}
-                    onMouseOut={(e) => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.03)'; }}
+                    style={{ background: '#ffffff', borderRadius: borderRadius, padding: 28, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)' }}
                   >
                     <h3 style={{ margin: '0 0 18px', fontSize: '1.1rem', fontWeight: 800, color: '#0f172a' }}>{speakersTitle}</h3>
                     {speakers.map((spk, idx) => (
@@ -617,9 +697,7 @@ function PublicFormPage() {
 
                 {productBlock.enabled && (
                   <div
-                    style={{ background: '#ffffff', borderRadius: borderRadius, padding: 28, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)', display: 'grid', gridTemplateColumns: '1fr 140px', gap: 20, alignItems: 'center', transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)' }}
-                    onMouseOver={(e) => { e.currentTarget.style.transform = 'translateY(-3px)'; e.currentTarget.style.boxShadow = '0 12px 24px rgba(0,0,0,0.08)'; }}
-                    onMouseOut={(e) => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.03)'; }}
+                    style={{ background: '#ffffff', borderRadius: borderRadius, padding: 28, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)', display: 'grid', gridTemplateColumns: '1fr 140px', gap: 20, alignItems: 'center' }}
                   >
                     <div>
                       <span style={{ background: '#eef2ff', color: primaryColor, padding: '4px 10px', borderRadius: 12, fontSize: '0.72rem', fontWeight: 800 }}>FEATURED PRODUCT</span>
@@ -640,7 +718,7 @@ function PublicFormPage() {
                 {faqs.length > 0 && (
                   <div
                     id="faq"
-                    style={{ background: '#ffffff', borderRadius: borderRadius, padding: 28, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)', transition: 'all 0.25s ease' }}
+                    style={{ background: '#ffffff', borderRadius: borderRadius, padding: 28, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)' }}
                   >
                     <h3 style={{ margin: '0 0 18px', fontSize: '1.1rem', fontWeight: 800, color: '#0f172a' }}>Frequently Asked Questions</h3>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -672,7 +750,7 @@ function PublicFormPage() {
                         style={{
                           display: 'inline-flex', alignItems: 'center', gap: 8,
                           color: primaryColor, fontWeight: 700, fontSize: '0.95rem',
-                          textDecoration: 'underline', transition: 'all 0.15s ease'
+                          textDecoration: 'underline'
                         }}
                       >
                         <Mail size={16} />
@@ -686,7 +764,7 @@ function PublicFormPage() {
               <div id="register" style={{
                 background: '#ffffff', borderRadius: borderRadius, padding: 32,
                 border: '1px solid #e2e8f0', boxShadow: '0 15px 35px rgba(0,0,0,0.07)',
-                position: 'sticky', top: 24, transition: 'all 0.25s cubic-bezier(0.16, 1, 0.3, 1)'
+                position: 'sticky', top: 24
               }}>
                 <h3 style={{ margin: '0 0 20px', fontSize: '1.2rem', fontWeight: 800, color: '#0f172a', borderBottom: '1px solid #f1f5f9', paddingBottom: 12 }}>
                   {formCardTitle}
@@ -735,7 +813,7 @@ function PublicFormPage() {
                                 width: '100%', padding: '10px 14px', borderRadius: 8,
                                 border: errorMsg ? '2px solid #ef4444' : isFocused ? `2px solid ${primaryColor}` : '1px solid #cbd5e1',
                                 boxShadow: isFocused ? `0 0 0 4px ${primaryColor}25` : 'none',
-                                fontSize: '0.88rem', outline: 'none', transition: 'all 0.2s ease', background: '#fff'
+                                fontSize: '0.88rem', outline: 'none', background: '#fff'
                               }}
                             />
                           ) : field.type === 'dropdown' ? (
@@ -748,7 +826,7 @@ function PublicFormPage() {
                                 width: '100%', padding: '10px 14px', borderRadius: 8,
                                 border: errorMsg ? '2px solid #ef4444' : isFocused ? `2px solid ${primaryColor}` : '1px solid #cbd5e1',
                                 boxShadow: isFocused ? `0 0 0 4px ${primaryColor}25` : 'none',
-                                fontSize: '0.88rem', outline: 'none', background: '#fff', transition: 'all 0.2s ease'
+                                fontSize: '0.88rem', outline: 'none', background: '#fff'
                               }}
                             >
                               <option value="">Select option…</option>
@@ -768,7 +846,7 @@ function PublicFormPage() {
                                 width: '100%', padding: '10px 14px', borderRadius: 8,
                                 border: errorMsg ? '2px solid #ef4444' : isFocused ? `2px solid ${primaryColor}` : '1px solid #cbd5e1',
                                 boxShadow: isFocused ? `0 0 0 4px ${primaryColor}25` : 'none',
-                                fontSize: '0.88rem', outline: 'none', transition: 'all 0.2s ease', background: '#fff'
+                                fontSize: '0.88rem', outline: 'none', background: '#fff'
                               }}
                             />
                           )}
@@ -785,10 +863,8 @@ function PublicFormPage() {
                         width: '100%', padding: '12px', borderRadius: borderRadius, border: 'none',
                         background: primaryColor, color: '#ffffff', fontWeight: 800, fontSize: '0.95rem',
                         cursor: submitting ? 'not-allowed' : 'pointer', marginTop: 8,
-                        boxShadow: `0 4px 14px ${primaryColor}40`, transition: 'all 0.2s ease'
+                        boxShadow: `0 4px 14px ${primaryColor}40`
                       }}
-                      onMouseOver={(e) => { e.currentTarget.style.transform = 'translateY(-1px)'; e.currentTarget.style.boxShadow = `0 6px 20px ${primaryColor}60`; }}
-                      onMouseOut={(e) => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = `0 4px 14px ${primaryColor}40`; }}
                     >
                       {submitting ? 'Submitting…' : `${appearance.submit_button_text || 'Register Now'} →`}
                     </button>
@@ -822,10 +898,10 @@ function PublicFormPage() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          {footer.linkedin_url && <a href={footer.linkedin_url} target="_blank" rel="noreferrer" style={{ color: '#94a3b8', transition: 'color 0.15s ease' }}><LinkedinIcon size={18} /></a>}
-          {footer.twitter_url && <a href={footer.twitter_url} target="_blank" rel="noreferrer" style={{ color: '#94a3b8', transition: 'color 0.15s ease' }}><TwitterIcon size={18} /></a>}
-          {footer.youtube_url && <a href={footer.youtube_url} target="_blank" rel="noreferrer" style={{ color: '#94a3b8', transition: 'color 0.15s ease' }}><YoutubeIcon size={18} /></a>}
-          {footer.website_url && <a href={footer.website_url} target="_blank" rel="noreferrer" style={{ color: '#94a3b8', transition: 'color 0.15s ease' }}><Globe size={18} /></a>}
+          {footer.linkedin_url && <a href={footer.linkedin_url} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><LinkedinIcon size={18} /></a>}
+          {footer.twitter_url && <a href={footer.twitter_url} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><TwitterIcon size={18} /></a>}
+          {footer.youtube_url && <a href={footer.youtube_url} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><YoutubeIcon size={18} /></a>}
+          {footer.website_url && <a href={footer.website_url} target="_blank" rel="noreferrer" style={{ color: '#94a3b8' }}><Globe size={18} /></a>}
         </div>
       </footer>
 

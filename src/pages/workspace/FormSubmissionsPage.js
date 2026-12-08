@@ -4,7 +4,8 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { apiGet, apiPost, apiPatch, apiDelete } from '../../api/client';
 import {
   ArrowLeft, Users, Mail, Search, Download, Send, RefreshCw,
-  ExternalLink, Trash2, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight
+  ExternalLink, Trash2, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
+  Calendar, ChevronDown, X
 } from 'lucide-react';
 
 function FormSubmissionsPage() {
@@ -17,8 +18,13 @@ function FormSubmissionsPage() {
   const [error, setError] = useState(null);
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [sourceFilter, setSourceFilter] = useState('ALL');
   const [attendanceFilter, setAttendanceFilter] = useState('ALL');
+  const [emailStatusFilter, setEmailStatusFilter] = useState('ALL'); // 'ALL' | 'SENT' | 'PENDING'
+  const [dateFrom, setDateFrom] = useState(''); // 'YYYY-MM-DD'
+  const [dateTo, setDateTo] = useState(''); // 'YYYY-MM-DD'
+  const [showDatePopover, setShowDatePopover] = useState(false);
+  const datePopoverRef = useRef(null);
+
   const [selectedSubmissions, setSelectedSubmissions] = useState(new Set());
   const [updatingAttendance, setUpdatingAttendance] = useState(false);
 
@@ -66,6 +72,88 @@ function FormSubmissionsPage() {
   useEffect(() => {
     fetchData();
   }, [formId]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (datePopoverRef.current && !datePopoverRef.current.contains(e.target)) {
+        setShowDatePopover(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const formatLocalDateInput = (dateObj) => {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const d = String(dateObj.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
+  const applyDatePreset = (preset) => {
+    const now = new Date();
+    const todayStr = formatLocalDateInput(now);
+
+    if (preset === 'today') {
+      setDateFrom(todayStr);
+      setDateTo(todayStr);
+    } else if (preset === 'last7') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 6);
+      setDateFrom(formatLocalDateInput(start));
+      setDateTo(todayStr);
+    } else if (preset === 'last30') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 29);
+      setDateFrom(formatLocalDateInput(start));
+      setDateTo(todayStr);
+    } else if (preset === 'thisMonth') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      setDateFrom(formatLocalDateInput(start));
+      setDateTo(todayStr);
+    } else if (preset === 'clear') {
+      setDateFrom('');
+      setDateTo('');
+    }
+    setShowDatePopover(false);
+  };
+
+  const formatDateDisplay = (yyyyMmDd) => {
+    if (!yyyyMmDd) return '';
+    const [y, m, d] = yyyyMmDd.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  };
+
+  const getDateFilterLabel = () => {
+    if (dateFrom && dateTo) {
+      return dateFrom === dateTo
+        ? formatDateDisplay(dateFrom)
+        : `${formatDateDisplay(dateFrom)} – ${formatDateDisplay(dateTo)}`;
+    }
+    if (dateFrom) return `From ${formatDateDisplay(dateFrom)}`;
+    if (dateTo) return `Until ${formatDateDisplay(dateTo)}`;
+    return 'All time';
+  };
+
+  const hasActiveFilters =
+    Boolean(searchTerm.trim()) ||
+    attendanceFilter !== 'ALL' ||
+    emailStatusFilter !== 'ALL' ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo);
+
+  const handleClearAllFilters = () => {
+    setSearchTerm('');
+    setAttendanceFilter('ALL');
+    setEmailStatusFilter('ALL');
+    setDateFrom('');
+    setDateTo('');
+    setShowDatePopover(false);
+  };
 
   const handleDeleteSubmission = async (submissionId, registrantName) => {
     if (!window.confirm(`Are you sure you want to delete the submission for "${registrantName || 'this registrant'}"?`)) {
@@ -238,11 +326,11 @@ function FormSubmissionsPage() {
   const notAttendedCount = submissions.filter((s) => s.attendance_status === 'Not Attended' || s.attendance_status === 'No Show').length;
 
   const filteredSubmissions = submissions.filter((sub) => {
-    const matchesSearch = (sub.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          (sub.email || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          (sub.company || '').toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesSource = sourceFilter === 'ALL' || (sub.source || '').toLowerCase().includes(sourceFilter.toLowerCase());
-    
+    const matchesSearch =
+      (sub.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (sub.email || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (sub.company || '').toLowerCase().includes(searchTerm.toLowerCase());
+
     let matchesAttendance = true;
     if (attendanceFilter !== 'ALL') {
       const rawAtt = sub.attendance_status || (isWebinarForm ? 'Registered' : '');
@@ -250,12 +338,35 @@ function FormSubmissionsPage() {
       matchesAttendance = effectiveAttendance === attendanceFilter;
     }
 
-    return matchesSearch && matchesSource && matchesAttendance;
+    const isEmailed = Boolean(sub.email_sent || sub.data?.email_sent);
+    let matchesEmailStatus = true;
+    if (emailStatusFilter === 'SENT') matchesEmailStatus = isEmailed;
+    if (emailStatusFilter === 'PENDING') matchesEmailStatus = !isEmailed;
+
+    let matchesDateRange = true;
+    const rawSubmittedAt = sub.submitted_at || sub.created_at;
+    if ((dateFrom || dateTo) && rawSubmittedAt) {
+      const subTime = new Date(rawSubmittedAt).getTime();
+      if (!Number.isNaN(subTime)) {
+        if (dateFrom) {
+          const startBound = new Date(`${dateFrom}T00:00:00`).getTime();
+          if (subTime < startBound) matchesDateRange = false;
+        }
+        if (dateTo && matchesDateRange) {
+          const endBound = new Date(`${dateTo}T23:59:59.999`).getTime();
+          if (subTime > endBound) matchesDateRange = false;
+        }
+      }
+    } else if ((dateFrom || dateTo) && !rawSubmittedAt) {
+      matchesDateRange = false;
+    }
+
+    return matchesSearch && matchesAttendance && matchesEmailStatus && matchesDateRange;
   });
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, sourceFilter, attendanceFilter, pageSize]);
+  }, [searchTerm, attendanceFilter, emailStatusFilter, dateFrom, dateTo, pageSize]);
 
   const totalSubmissions = filteredSubmissions.length;
   const totalPages = Math.max(1, Math.ceil(totalSubmissions / pageSize));
@@ -278,8 +389,6 @@ function FormSubmissionsPage() {
     }
     return [1, '...', current - 1, current, current + 1, '...', total];
   };
-
-  const uniqueSources = Array.from(new Set(submissions.map((s) => s.source || s.data?.source).filter(Boolean)));
 
   // Calculate target audience email count in modal based on combined filters
   const getModalTargetCount = () => {
@@ -315,6 +424,10 @@ function FormSubmissionsPage() {
         return { background: '#eef2ff', color: '#4f46e5', border: '1px solid #c7d2fe' };
     }
   };
+
+  const isDateActive = Boolean(dateFrom || dateTo);
+  const isEmailStatusActive = emailStatusFilter !== 'ALL';
+  const isAttendanceActive = attendanceFilter !== 'ALL';
 
   return (
     <div style={{ padding: '24px 32px', width: '100%' }}>
@@ -427,36 +540,49 @@ function FormSubmissionsPage() {
         </div>
       </div>
 
-      {/* Controls Bar */}
+      {/* Controls Bar (HubSpot-style Filter Pills) */}
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12,
         marginBottom: 20, background: '#fff', padding: '14px 20px',
         borderRadius: 12, border: '1px solid #e2e8f0'
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <div style={{ position: 'relative', width: 300 }}>
-            <Search size={16} style={{ position: 'absolute', left: 14, top: 11, color: '#94a3b8' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {/* Search Input */}
+          <div style={{ position: 'relative', width: 280 }}>
+            <Search size={16} style={{ position: 'absolute', left: 14, top: 10, color: '#94a3b8' }} />
             <input
               type="text"
               placeholder="Search registrants…"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               style={{
-                width: '100%', padding: '8px 12px 8px 38px', borderRadius: 8,
-                border: '1px solid #cbd5e1', fontSize: '0.88rem', outline: 'none'
+                width: '100%', padding: '7px 12px 7px 38px', borderRadius: 8,
+                border: '1px solid #cbd5e1', fontSize: '0.86rem', outline: 'none'
               }}
             />
           </div>
 
+          {/* Attendance Filter Pill */}
           {isWebinarForm && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: '0.82rem', color: '#64748b', fontWeight: 600 }}>Attendance:</span>
+            <div style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6,
+              padding: '5px 10px', borderRadius: 8,
+              border: isAttendanceActive ? '1.5px solid #4f46e5' : '1px solid #cbd5e1',
+              background: isAttendanceActive ? '#eef2ff' : '#f8fafc',
+            }}>
+              <span style={{ fontSize: '0.8rem', color: isAttendanceActive ? '#4338ca' : '#64748b', fontWeight: 600 }}>
+                Attendance:
+              </span>
               <select
                 value={attendanceFilter}
                 onChange={(e) => setAttendanceFilter(e.target.value)}
-                style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem', fontWeight: 600 }}
+                style={{
+                  border: 'none', background: 'transparent', fontSize: '0.82rem',
+                  fontWeight: 700, color: isAttendanceActive ? '#4f46e5' : '#1e293b',
+                  cursor: 'pointer', outline: 'none'
+                }}
               >
-                <option value="ALL">All Attendance Statuses</option>
+                <option value="ALL">All Statuses</option>
                 <option value="Registered">Registered</option>
                 <option value="Attended">Attended</option>
                 <option value="Not Attended">Not Attended</option>
@@ -464,20 +590,165 @@ function FormSubmissionsPage() {
             </div>
           )}
 
-          {uniqueSources.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: '0.82rem', color: '#64748b', fontWeight: 600 }}>Source:</span>
-              <select
-                value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value)}
-                style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
-              >
-                <option value="ALL">All Sources</option>
-                {uniqueSources.map((src) => (
-                  <option key={src} value={src}>{src}</option>
-                ))}
-              </select>
-            </div>
+          {/* Email Status Filter Pill */}
+          <div style={{
+            display: 'inline-flex', alignItems: 'center', gap: 6,
+            padding: '5px 10px', borderRadius: 8,
+            border: isEmailStatusActive ? '1.5px solid #4f46e5' : '1px solid #cbd5e1',
+            background: isEmailStatusActive ? '#eef2ff' : '#f8fafc',
+          }}>
+            <span style={{ fontSize: '0.8rem', color: isEmailStatusActive ? '#4338ca' : '#64748b', fontWeight: 600 }}>
+              Email Status:
+            </span>
+            <select
+              value={emailStatusFilter}
+              onChange={(e) => setEmailStatusFilter(e.target.value)}
+              style={{
+                border: 'none', background: 'transparent', fontSize: '0.82rem',
+                fontWeight: 700, color: isEmailStatusActive ? '#4f46e5' : '#1e293b',
+                cursor: 'pointer', outline: 'none'
+              }}
+            >
+              <option value="ALL">All</option>
+              <option value="SENT">Email Sent</option>
+              <option value="PENDING">Pending</option>
+            </select>
+          </div>
+
+          {/* HubSpot-Style Submission Date Range Filter Popover */}
+          <div ref={datePopoverRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              onClick={() => setShowDatePopover((prev) => !prev)}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 7,
+                padding: '6px 12px', borderRadius: 8,
+                border: isDateActive ? '1.5px solid #4f46e5' : '1px solid #cbd5e1',
+                background: isDateActive ? '#eef2ff' : '#f8fafc',
+                color: isDateActive ? '#4338ca' : '#334155',
+                fontSize: '0.82rem', fontWeight: 600, cursor: 'pointer'
+              }}
+            >
+              <Calendar size={14} color={isDateActive ? '#4f46e5' : '#64748b'} />
+              <span>Submission Date:</span>
+              <strong style={{ color: isDateActive ? '#4f46e5' : '#0f172a' }}>
+                {getDateFilterLabel()}
+              </strong>
+              <ChevronDown size={14} color={isDateActive ? '#4f46e5' : '#64748b'} />
+            </button>
+
+            {showDatePopover && (
+              <div style={{
+                position: 'absolute', top: 'calc(100% + 8px)', left: 0, zIndex: 1000,
+                width: 320, background: '#ffffff', borderRadius: 14,
+                border: '1px solid #cbd5e1', padding: 16,
+                boxShadow: '0 14px 32px rgba(15, 23, 42, 0.14)'
+              }}>
+                <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: 8 }}>
+                  Quick Presets
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+                  {[
+                    { id: 'today', label: 'Today' },
+                    { id: 'last7', label: 'Last 7 days' },
+                    { id: 'last30', label: 'Last 30 days' },
+                    { id: 'thisMonth', label: 'This month' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applyDatePreset(preset.id)}
+                      style={{
+                        padding: '5px 10px', borderRadius: 6,
+                        border: '1px solid #cbd5e1', background: '#f8fafc',
+                        color: '#334155', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer'
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ borderTop: '1px solid #f1f5f9', paddingTop: 12 }}>
+                  <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: 8 }}>
+                    Custom Date Range
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 600, color: '#475569', marginBottom: 4 }}>
+                        From Date
+                      </label>
+                      <input
+                        type="date"
+                        value={dateFrom}
+                        max={dateTo || undefined}
+                        onChange={(e) => setDateFrom(e.target.value)}
+                        style={{
+                          width: '100%', padding: '6px 8px', borderRadius: 7,
+                          border: '1px solid #cbd5e1', fontSize: '0.8rem', color: '#0f172a'
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 600, color: '#475569', marginBottom: 4 }}>
+                        To Date
+                      </label>
+                      <input
+                        type="date"
+                        value={dateTo}
+                        min={dateFrom || undefined}
+                        onChange={(e) => setDateTo(e.target.value)}
+                        style={{
+                          width: '100%', padding: '6px 8px', borderRadius: 7,
+                          border: '1px solid #cbd5e1', fontSize: '0.8rem', color: '#0f172a'
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 14, paddingTop: 10, borderTop: '1px solid #f1f5f9' }}>
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('clear')}
+                    style={{
+                      border: 'none', background: 'transparent', color: '#64748b',
+                      fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer', padding: '4px 6px'
+                    }}
+                  >
+                    Clear dates
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDatePopover(false)}
+                    style={{
+                      border: 'none', background: '#4f46e5', color: '#ffffff',
+                      borderRadius: 7, padding: '6px 14px', fontSize: '0.78rem',
+                      fontWeight: 700, cursor: 'pointer'
+                    }}
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Clear All Filters Button */}
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={handleClearAllFilters}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 4,
+                padding: '6px 10px', borderRadius: 8, border: 'none',
+                background: '#f1f5f9', color: '#475569', fontSize: '0.8rem',
+                fontWeight: 600, cursor: 'pointer'
+              }}
+            >
+              <X size={13} />
+              Clear filters
+            </button>
           )}
         </div>
 
@@ -504,7 +775,6 @@ function FormSubmissionsPage() {
               <Mail size={13} />
               Email Selected ({selectedSubmissions.size})
             </button>
-
           </div>
         )}
       </div>

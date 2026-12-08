@@ -163,14 +163,14 @@ function EditPage({ objectTypeId: propObjectTypeId, recordId: propRecordId, onSu
       // downloading the entire tenant dataset. The paginated response { data, meta }
       // is already handled by the resolved[k] normalization below.
       const reqEntries = [];
-      if (needs.users)     reqEntries.push(['users',     apiGet('/users').catch(() => apiGet('/user')).catch(() => ({ data: [] }))]);
+      if (needs.users) reqEntries.push(['users', apiGet('/users').catch(() => apiGet('/user')).catch(() => ({ data: [] }))]);
       if (needs.companies) reqEntries.push(['companies', apiGet('/objects/companies?page=1&pageSize=25').catch(() => apiGet('/objects/company?page=1&pageSize=25')).catch(() => apiGet('/companies?page=1&pageSize=25')).catch(() => apiGet('/company?page=1&pageSize=25')).catch(() => ({ data: [] }))]);
-      if (needs.contacts)  reqEntries.push(['contacts',  apiGet('/objects/contacts?page=1&pageSize=25').catch(() => apiGet('/objects/contact?page=1&pageSize=25')).catch(() => apiGet('/contacts?page=1&pageSize=25')).catch(() => apiGet('/contact?page=1&pageSize=25')).catch(() => ({ data: [] }))]);
-      if (needs.deals)     reqEntries.push(['deals',     apiGet('/objects/deals?page=1&pageSize=25').catch(() => apiGet('/deals?page=1&pageSize=25')).catch(() => ({ data: [] }))]);
-      if (needs.products)  reqEntries.push(['products',  apiGet('/objects/product?page=1&pageSize=25').catch(() => apiGet('/objects/products?page=1&pageSize=25')).catch(() => ({ data: [] }))]);
-      if (needs.segments)  reqEntries.push(['segments',  apiGet('/api/segments').catch(() => apiGet('/segments')).catch(() => ({ data: [] }))]);
+      if (needs.contacts) reqEntries.push(['contacts', apiGet('/objects/contacts?page=1&pageSize=25').catch(() => apiGet('/objects/contact?page=1&pageSize=25')).catch(() => apiGet('/contacts?page=1&pageSize=25')).catch(() => apiGet('/contact?page=1&pageSize=25')).catch(() => ({ data: [] }))]);
+      if (needs.deals) reqEntries.push(['deals', apiGet('/objects/deals?page=1&pageSize=25').catch(() => apiGet('/deals?page=1&pageSize=25')).catch(() => ({ data: [] }))]);
+      if (needs.products) reqEntries.push(['products', apiGet('/objects/product?page=1&pageSize=25').catch(() => apiGet('/objects/products?page=1&pageSize=25')).catch(() => ({ data: [] }))]);
+      if (needs.segments) reqEntries.push(['segments', apiGet('/api/segments').catch(() => apiGet('/segments')).catch(() => ({ data: [] }))]);
 
-      const keys    = reqEntries.map(([k]) => k);
+      const keys = reqEntries.map(([k]) => k);
       const results = await Promise.all(reqEntries.map(([, p]) => p));
       if (!isMounted) return;
 
@@ -180,47 +180,66 @@ function EditPage({ objectTypeId: propObjectTypeId, recordId: propRecordId, onSu
         resolved[k] = Array.isArray(r) ? r : (r?.data || r?.users || r?.companies || r?.contacts || []);
       });
 
-      const usersList    = resolved.users     || [];
-      let   compList     = resolved.companies  || [];
-      let   contactList  = resolved.contacts   || [];
-      const dealsList    = resolved.deals      || [];
-      const productsList = resolved.products   || [];
-      const segmentsList = resolved.segments   || [];
+      const usersList = resolved.users || [];
+      let compList = resolved.companies || [];
+      let contactList = resolved.contacts || [];
+      const dealsList = resolved.deals || [];
+      const productsList = resolved.products || [];
+      const segmentsList = resolved.segments || [];
 
-      // ── Selected-value safety net ─────────────────────────────────────────
-      // If the record has an existing company or contact relationship whose ID is
-      // not in the first-page results, fetch that single record by ID and prepend
-      // it so the dropdown always shows the human-readable name, never a raw UUID.
-      const existingParentId    = recData?.parent_id    || recData?.company_id    || recData?.company    || null;
-      const existingSecondaryId = recData?.secondary_parent_id || recData?.contact_id || recData?.contact || null;
+      // ── Fetch any saved lookup UUIDs not in the first-page results ──
+      const collectLookupUuids = (matcher) => {
+        const ids = new Set();
+        (fieldsData || []).forEach((f) => {
+          const fname = String(f.name || f.api_name || '');
+          const ftype = String(f.type || f.field_type || '').toLowerCase();
+          if (ftype !== 'lookup' || !matcher(fname.toLowerCase())) return;
 
-      const parentInList    = !existingParentId    || !isUuid(existingParentId)    || compList.some((c) => c.id === existingParentId);
-      const secondaryInList = !existingSecondaryId || !isUuid(existingSecondaryId) || contactList.some((c) => c.id === existingSecondaryId);
+          const val = recData?.[fname];
+          if (Array.isArray(val)) {
+            val.forEach((v) => { if (isUuid(v)) ids.add(v.trim()); });
+          } else if (typeof val === 'string' && isUuid(val)) {
+            ids.add(val.trim());
+          }
+        });
+        return Array.from(ids);
+      };
 
-      const missingFetches = [];
-      if (!parentInList   ) missingFetches.push(['parentRec',    apiGet(`/objects/company/${existingParentId}`).catch(() => apiGet(`/objects/companies/${existingParentId}`)).catch(() => null)]);
-      if (!secondaryInList) missingFetches.push(['secondaryRec', apiGet(`/objects/contact/${existingSecondaryId}`).catch(() => apiGet(`/objects/contacts/${existingSecondaryId}`)).catch(() => null)]);
+      const missingCompanyIds = collectLookupUuids(
+        (n) => n.includes('company') || n.includes('account') || n.includes('organization')
+      ).filter((id) => !compList.some((c) => c.id === id));
+
+      const missingContactIds = collectLookupUuids(
+        (n) => n.includes('contact')
+      ).filter((id) => !contactList.some((c) => c.id === id));
+
+      const missingFetches = [
+        ...missingCompanyIds.map((id) => ({ kind: 'company', id, req: apiGet(`/objects/company/${id}`) })),
+        ...missingContactIds.map((id) => ({ kind: 'contact', id, req: apiGet(`/objects/contact/${id}`) })),
+      ];
 
       if (missingFetches.length > 0) {
-        const missingResults = await Promise.all(missingFetches.map(([, p]) => p));
+        const settled = await Promise.allSettled(missingFetches.map((item) => item.req));
         if (!isMounted) return;
-        missingFetches.forEach(([label], idx) => {
-          const row = missingResults[idx];
-          if (!row) return;
-          const rawRec = row?.data || row;
-          const rec = (rawRec && !Array.isArray(rawRec) && rawRec.id) ? rawRec : null;
-          if (!rec) return;
-          if (label === 'parentRec' && !compList.some((c) => c.id === rec.id)) {
+
+        settled.forEach((res, idx) => {
+          const { kind, id } = missingFetches[idx];
+          if (res.status === 'rejected') {
+            console.error(`[EditPage] Failed to load linked ${kind} (${id}):`, res.reason?.message || res.reason);
+            return;
+          }
+          const rec = res.value?.data || res.value;
+          if (!rec?.id) return;
+          if (kind === 'company' && !compList.some((c) => c.id === rec.id)) {
             compList = [rec, ...compList];
           }
-          if (label === 'secondaryRec' && !contactList.some((c) => c.id === rec.id)) {
+          if (kind === 'contact' && !contactList.some((c) => c.id === rec.id)) {
             contactList = [rec, ...contactList];
           }
         });
       }
-      // ── End selected-value safety net ─────────────────────────────────────
 
-      const finalUsers     = usersList.length > 0 ? usersList : (currentUser ? [currentUser] : []);
+      const finalUsers = usersList.length > 0 ? usersList : (currentUser ? [currentUser] : []);
       const finalCompanies = compList;
 
       const humanName = (isUuid(recData?.name) || !recData?.name)
@@ -314,11 +333,12 @@ function EditPage({ objectTypeId: propObjectTypeId, recordId: propRecordId, onSu
       }
 
       setLookupData({
-        users:     finalUsers,
+        users: finalUsers,
         companies: finalCompanies,
-        contacts:  contactList,
-        deals:     dealsList,
-        products:  productsList,
+        contacts: contactList,
+        deals: dealsList,
+        products: productsList,
+        segments: segmentsList,
       });
     }
 
@@ -381,7 +401,7 @@ function EditPage({ objectTypeId: propObjectTypeId, recordId: propRecordId, onSu
     setFormData((prev) => {
       const next = { ...prev, [fieldName]: value };
       const lower = String(fieldName || '').toLowerCase();
-      if (lower.includes('company') || lower === 'parent_id' || lower.includes('account')) {
+      if (['company', 'company_id', 'parent_id', 'account', 'account_id'].includes(lower)) {
         next.company = value;
         next.company_id = value;
         next.parent_id = value;
@@ -505,7 +525,7 @@ function EditPage({ objectTypeId: propObjectTypeId, recordId: propRecordId, onSu
           } else if (!val) {
             payload[fieldName] = [];
           }
-        } else if (field.type === 'lookup' || fieldName?.toLowerCase().includes('company') || fieldName?.toLowerCase().includes('owner')) {
+        } else if (field.type === 'lookup') {
           if (!val || val === '—' || val === 'Select company…') {
             payload[fieldName] = null;
           } else if (fieldName?.toLowerCase().includes('company')) {
@@ -694,10 +714,10 @@ function EditPage({ objectTypeId: propObjectTypeId, recordId: propRecordId, onSu
       const rawOptions = (Array.isArray(f.options) && f.options.length > 0)
         ? f.options
         : (Array.isArray(f.picklist_values) && f.picklist_values.length > 0)
-        ? f.picklist_values
-        : (Array.isArray(f.picklistValues) && f.picklistValues.length > 0)
-        ? f.picklistValues
-        : null;
+          ? f.picklist_values
+          : (Array.isArray(f.picklistValues) && f.picklistValues.length > 0)
+            ? f.picklistValues
+            : null;
 
       const optionsList = rawOptions || [];
 
@@ -715,16 +735,16 @@ function EditPage({ objectTypeId: propObjectTypeId, recordId: propRecordId, onSu
       const options = isOwner
         ? lookupData.users
         : isContact
-        ? (lookupData.contacts || [])
-        : isCompany
-        ? (lookupData.companies || [])
-        : isDeal
-        ? (lookupData.deals || [])
-        : isProduct
-        ? (lookupData.products || [])
-        : isSegment
-        ? (lookupData.segments || [])
-        : [];
+          ? (lookupData.contacts || [])
+          : isCompany
+            ? (lookupData.companies || [])
+            : isDeal
+              ? (lookupData.deals || [])
+              : isProduct
+                ? (lookupData.products || [])
+                : isSegment
+                  ? (lookupData.segments || [])
+                  : [];
 
       let rawFieldVal = formData[f.name];
       if (rawFieldVal == null && isCompany) {
@@ -791,10 +811,10 @@ function EditPage({ objectTypeId: propObjectTypeId, recordId: propRecordId, onSu
           })}
           value={isSegment
             ? (Array.isArray(formData[f.name])
-                ? formData[f.name]
-                : (Array.isArray(formData.segment_ids)
-                    ? formData.segment_ids
-                    : (formData[f.name] ? [formData[f.name]] : [])))
+              ? formData[f.name]
+              : (Array.isArray(formData.segment_ids)
+                ? formData.segment_ids
+                : (formData[f.name] ? [formData[f.name]] : [])))
             : (currentSelectedVal || '')}
           onChange={(val) => handleChange(f.name, val)}
           placeholder={isSegment ? '-- Select Segments --' : `Select ${f.label.toLowerCase()}…`}
@@ -1290,179 +1310,179 @@ function EditPage({ objectTypeId: propObjectTypeId, recordId: propRecordId, onSu
               )}
             </div>
 
-        {/* ── Footer Action Bar ───────────────────────────────── */}
-        <div
-          style={{
-            position: 'relative',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-            gap: '12px',
-            padding: '16px 24px',
-            backgroundColor: C.card,
-            border: `1px solid ${C.border}`,
-            borderRadius: '18px',
-            boxShadow: '0 1px 2px rgba(16,20,40,.05), 0 18px 40px -28px rgba(16,20,40,.4)',
-          }}
-        >
-          {submitError && (
-            <div style={{
-              position: 'absolute',
-              bottom: '100%',
-              right: '10px',
-              marginBottom: '16px',
-              width: '420px',
-              backgroundColor: '#ffffff',
-              border: '1px solid #ea001e',
-              borderRadius: '10px',
-              boxShadow: '0 18px 44px rgba(11, 23, 39, 0.22)',
-              zIndex: 40,
-              overflow: 'hidden',
-              fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-            }}>
-              {/* Header */}
-              <div style={{
+            {/* ── Footer Action Bar ───────────────────────────────── */}
+            <div
+              style={{
+                position: 'relative',
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'space-between',
-                background: 'linear-gradient(90deg,#ea001e,#f43f5e)',
-                color: '#ffffff',
-                padding: '11px 14px',
-                fontSize: '14px',
-                fontWeight: 'bold',
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <AlertTriangle style={{ width: 16, height: 16 }} />
-                  <span>We hit a snag.</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSubmitError(null)}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: '#ffffff',
-                    cursor: 'pointer',
-                    padding: '0 2px',
+                justifyContent: 'flex-end',
+                gap: '12px',
+                padding: '16px 24px',
+                backgroundColor: C.card,
+                border: `1px solid ${C.border}`,
+                borderRadius: '18px',
+                boxShadow: '0 1px 2px rgba(16,20,40,.05), 0 18px 40px -28px rgba(16,20,40,.4)',
+              }}
+            >
+              {submitError && (
+                <div style={{
+                  position: 'absolute',
+                  bottom: '100%',
+                  right: '10px',
+                  marginBottom: '16px',
+                  width: '420px',
+                  backgroundColor: '#ffffff',
+                  border: '1px solid #ea001e',
+                  borderRadius: '10px',
+                  boxShadow: '0 18px 44px rgba(11, 23, 39, 0.22)',
+                  zIndex: 40,
+                  overflow: 'hidden',
+                  fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+                }}>
+                  {/* Header */}
+                  <div style={{
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    opacity: 0.85,
-                  }}
-                  onMouseOver={(e) => e.currentTarget.style.opacity = 1}
-                  onMouseOut={(e) => e.currentTarget.style.opacity = 0.85}
-                >
-                  <X style={{ width: 15, height: 15 }} />
-                </button>
-              </div>
+                    justifyContent: 'space-between',
+                    background: 'linear-gradient(90deg,#ea001e,#f43f5e)',
+                    color: '#ffffff',
+                    padding: '11px 14px',
+                    fontSize: '14px',
+                    fontWeight: 'bold',
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <AlertTriangle style={{ width: 16, height: 16 }} />
+                      <span>We hit a snag.</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSubmitError(null)}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#ffffff',
+                        cursor: 'pointer',
+                        padding: '0 2px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: 0.85,
+                      }}
+                      onMouseOver={(e) => e.currentTarget.style.opacity = 1}
+                      onMouseOut={(e) => e.currentTarget.style.opacity = 0.85}
+                    >
+                      <X style={{ width: 15, height: 15 }} />
+                    </button>
+                  </div>
 
-              {/* Body */}
-              <div style={{
-                padding: '14px 16px',
-                color: '#080707',
-                fontSize: '13px',
-                lineHeight: '1.5',
-                textAlign: 'left',
-              }}>
-                <div style={{ fontWeight: 'bold', marginBottom: '8px' }}>Review the errors on this page.</div>
-                <ul style={{ margin: 0, paddingLeft: '20px', listStyleType: 'disc' }}>
-                  <li style={{ color: '#080707' }}>
-                    {submitError}
-                  </li>
-                </ul>
-              </div>
+                  {/* Body */}
+                  <div style={{
+                    padding: '14px 16px',
+                    color: '#080707',
+                    fontSize: '13px',
+                    lineHeight: '1.5',
+                    textAlign: 'left',
+                  }}>
+                    <div style={{ fontWeight: 'bold', marginBottom: '8px' }}>Review the errors on this page.</div>
+                    <ul style={{ margin: 0, paddingLeft: '20px', listStyleType: 'disc' }}>
+                      <li style={{ color: '#080707' }}>
+                        {submitError}
+                      </li>
+                    </ul>
+                  </div>
 
-              {/* Popover Arrow */}
-              <div style={{
-                position: 'absolute',
-                top: '100%',
-                right: '40px',
-                width: '0',
-                height: '0',
-                borderLeft: '10px solid transparent',
-                borderRight: '10px solid transparent',
-                borderTop: '10px solid #ea001e',
-              }} />
-              <div style={{
-                position: 'absolute',
-                top: '100%',
-                right: '41px',
-                width: '0',
-                height: '0',
-                borderLeft: '9px solid transparent',
-                borderRight: '9px solid transparent',
-                borderTop: '9px solid #ffffff',
-                marginTop: '-1px',
-              }} />
+                  {/* Popover Arrow */}
+                  <div style={{
+                    position: 'absolute',
+                    top: '100%',
+                    right: '40px',
+                    width: '0',
+                    height: '0',
+                    borderLeft: '10px solid transparent',
+                    borderRight: '10px solid transparent',
+                    borderTop: '10px solid #ea001e',
+                  }} />
+                  <div style={{
+                    position: 'absolute',
+                    top: '100%',
+                    right: '41px',
+                    width: '0',
+                    height: '0',
+                    borderLeft: '9px solid transparent',
+                    borderRight: '9px solid transparent',
+                    borderTop: '9px solid #ffffff',
+                    marginTop: '-1px',
+                  }} />
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCancel}
+                style={{
+                  padding: '11px 20px',
+                  fontSize: '0.85rem',
+                  fontWeight: 600,
+                  color: '#475069',
+                  backgroundColor: '#f7f8fc',
+                  border: `1.5px solid ${C.border}`,
+                  borderRadius: '12px',
+                  cursor: 'pointer',
+                  transition: 'all .2s cubic-bezier(.4,0,.2,1)',
+                }}
+                onMouseOver={(e) => { e.currentTarget.style.backgroundColor = '#eef1f8'; e.currentTarget.style.transform = 'translateY(-1px)'; }}
+                onMouseOut={(e) => { e.currentTarget.style.backgroundColor = '#f7f8fc'; e.currentTarget.style.transform = 'none'; }}
+              >
+                Cancel
+              </button>
+
+              <button
+                type="submit"
+                disabled={saving}
+                style={{
+                  padding: '11px 24px',
+                  fontSize: '0.85rem',
+                  fontWeight: 700,
+                  color: '#ffffff',
+                  background: C.primaryGrad,
+                  opacity: saving ? 0.65 : 1,
+                  border: '1px solid transparent',
+                  borderRadius: '12px',
+                  cursor: saving ? 'not-allowed' : 'pointer',
+                  boxShadow: '0 12px 28px -12px rgba(99,102,241,.75)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  transition: 'all .2s cubic-bezier(.4,0,.2,1)',
+                }}
+                onMouseOver={(e) => { if (!saving) e.currentTarget.style.transform = 'translateY(-2px)'; }}
+                onMouseOut={(e) => { e.currentTarget.style.transform = 'none'; }}
+              >
+                {saving ? (
+                  <>
+                    <span
+                      style={{
+                        width: '0.85rem',
+                        height: '0.85rem',
+                        borderRadius: '50%',
+                        border: '2px solid rgba(255,255,255,.4)',
+                        borderTopColor: '#fff',
+                        display: 'inline-block',
+                        animation: 'ep-spin .8s linear infinite',
+                      }}
+                    />
+                    Updating…
+                  </>
+                ) : (
+                  <>
+                    <Save style={{ width: 15, height: 15 }} />
+                    {`Update ${meta.displayName}`}
+                  </>
+                )}
+              </button>
             </div>
-          )}
-
-          <button
-            type="button"
-            onClick={handleCancel}
-            style={{
-              padding: '11px 20px',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              color: '#475069',
-              backgroundColor: '#f7f8fc',
-              border: `1.5px solid ${C.border}`,
-              borderRadius: '12px',
-              cursor: 'pointer',
-              transition: 'all .2s cubic-bezier(.4,0,.2,1)',
-            }}
-            onMouseOver={(e) => { e.currentTarget.style.backgroundColor = '#eef1f8'; e.currentTarget.style.transform = 'translateY(-1px)'; }}
-            onMouseOut={(e) => { e.currentTarget.style.backgroundColor = '#f7f8fc'; e.currentTarget.style.transform = 'none'; }}
-          >
-            Cancel
-          </button>
-
-          <button
-            type="submit"
-            disabled={saving}
-            style={{
-              padding: '11px 24px',
-              fontSize: '0.85rem',
-              fontWeight: 700,
-              color: '#ffffff',
-              background: C.primaryGrad,
-              opacity: saving ? 0.65 : 1,
-              border: '1px solid transparent',
-              borderRadius: '12px',
-              cursor: saving ? 'not-allowed' : 'pointer',
-              boxShadow: '0 12px 28px -12px rgba(99,102,241,.75)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              transition: 'all .2s cubic-bezier(.4,0,.2,1)',
-            }}
-            onMouseOver={(e) => { if (!saving) e.currentTarget.style.transform = 'translateY(-2px)'; }}
-            onMouseOut={(e) => { e.currentTarget.style.transform = 'none'; }}
-          >
-            {saving ? (
-              <>
-                <span
-                  style={{
-                    width: '0.85rem',
-                    height: '0.85rem',
-                    borderRadius: '50%',
-                    border: '2px solid rgba(255,255,255,.4)',
-                    borderTopColor: '#fff',
-                    display: 'inline-block',
-                    animation: 'ep-spin .8s linear infinite',
-                  }}
-                />
-                Updating…
-              </>
-            ) : (
-              <>
-                <Save style={{ width: 15, height: 15 }} />
-                {`Update ${meta.displayName}`}
-              </>
-            )}
-          </button>
-        </div>
-      </form>
+          </form>
         );
       })()}
     </div>

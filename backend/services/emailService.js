@@ -15,6 +15,17 @@ const assetUrl = (filename) => {
   return `${base}/email-assets/${filename}`;
 };
 
+const getClientUrl = () => {
+  const raw = process.env.CLIENT_URL;
+  if (!raw || !raw.trim()) {
+    const err = new Error('Missing required environment variable: CLIENT_URL');
+    err.statusCode = 500;
+    err.code = 'MISSING_CLIENT_URL';
+    throw err;
+  }
+  return raw.trim().replace(/\/+$/, '');
+};
+
 // ─── Shared HTML Helpers ──────────────────────────────────────────────────────
 
 /** Hosted-image <img> tag */
@@ -540,8 +551,10 @@ const emailService = {
   // ─── 5. PASSWORD RESET → User Email ─────────────────────────────────────
 
   sendPasswordResetEmail: async (toEmail, firstName, orgName, token) => {
-    const clientUrl = (process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/$/, '');
+    const clientUrl = getClientUrl();
     const resetUrl = `${clientUrl}/login?resetToken=${token}`;
+    const loginUrl = `${clientUrl}/login`;
+    const greeting = firstName ? `Hi <b style="color:#6366f1;font-family:Arial,Helvetica,sans-serif;">${firstName}</b>,` : 'Hi,';
 
     console.log(`📧 [PASSWORD RESET EMAIL] Dispatching reset email to: ${toEmail} (Org: ${orgName})`);
 
@@ -549,20 +562,56 @@ const emailService = {
       ${badgeRow('badge-lock.svg')}
       <h2 style="text-align:center;margin:12px 0 6px;font-size:24px;color:#1e1b4b;font-weight:800;font-family:Arial,Helvetica,sans-serif;letter-spacing:-0.4px;">Reset Your Password</h2>
       <div style="width:36px;height:3px;background:#6366f1;border-radius:2px;margin:8px auto 20px;"></div>
-      <p style="font-size:15px;color:#1e293b;margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;">Hi <b style="color:#6366f1;font-family:Arial,Helvetica,sans-serif;">${firstName || 'User'}</b>,</p>
+      <p style="font-size:15px;color:#1e293b;margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;">${greeting}</p>
       <p style="font-size:14.5px;color:#475569;line-height:1.65;margin:0 0 20px;font-family:Arial,Helvetica,sans-serif;">
         We received a request to reset your password.<br/>
         Click the button below to set a new password for your CRM account.
       </p>
       ${primaryBtn('Reset Password', resetUrl, '#4f46e5')}
-      <p style="text-align:center;font-size:13px;color:#64748b;margin:16px 0 20px;font-family:Arial,Helvetica,sans-serif;">
+      <p style="text-align:center;font-size:13px;color:#64748b;margin:16px 0 10px;font-family:Arial,Helvetica,sans-serif;">
         This link will expire in <b style="color:#6366f1;">15 minutes</b>.
+      </p>
+      <p style="text-align:center;font-size:13px;color:#64748b;margin:0 0 20px;font-family:Arial,Helvetica,sans-serif;">
+        Coming back later? Sign in anytime at:<br/>
+        <a href="${loginUrl}" style="color:#4f46e5;font-weight:700;text-decoration:none;">${loginUrl}</a>
       </p>`;
 
     return emailService.sendEmail({
       to: toEmail,
-      subject: `Reset Your Password — ${orgName}`,
+      subject: orgName ? `Reset Your Password — ${orgName}` : 'Reset Your Password',
       html: wrapEmail(body, 'wave-purple.svg'),
+    });
+  },
+
+  // ─── 5B. PASSWORD RESET CONFIRMATION → User Email ───────────────────────
+
+  sendPasswordResetConfirmationEmail: async (toEmail, firstName, orgName) => {
+    const clientUrl = getClientUrl();
+    const loginUrl = `${clientUrl}/login`;
+    const greeting = firstName ? `Hi <b style="color:#6366f1;font-family:Arial,Helvetica,sans-serif;">${firstName}</b>,` : 'Hi,';
+    const orgLine = orgName ? ` for <b>${orgName}</b>` : '';
+
+    console.log(`📧 [PASSWORD RESET CONFIRMATION] Dispatching confirmation email to: ${toEmail} (Org: ${orgName})`);
+
+    const body = `
+      ${badgeRow('badge-check.svg')}
+      <h2 style="text-align:center;margin:12px 0 6px;font-size:24px;color:#16a34a;font-weight:800;font-family:Arial,Helvetica,sans-serif;letter-spacing:-0.4px;">Password Updated!</h2>
+      <div style="width:36px;height:3px;background:#16a34a;border-radius:2px;margin:8px auto 20px;"></div>
+      <p style="font-size:15px;color:#1e293b;margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;">${greeting}</p>
+      <p style="font-size:14.5px;color:#475569;line-height:1.65;margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;">
+        Your password${orgLine} on FounderCRM has been reset successfully.<br/>
+        You can sign in to your workspace anytime using the button below.
+      </p>
+      ${primaryBtn('Sign In to FounderCRM &nbsp;&rarr;', loginUrl, '#4f46e5')}
+      <p style="text-align:center;font-size:13px;color:#64748b;margin:12px 0 18px;font-family:Arial,Helvetica,sans-serif;">
+        Bookmark your login URL: <a href="${loginUrl}" style="color:#4f46e5;font-weight:700;text-decoration:none;">${loginUrl}</a>
+      </p>
+      ${noticeBox('icon-shield.svg', "If you didn't make this change, please contact your administrator immediately to secure your account.", '#f0f4ff', '#334155')}`;
+
+    return emailService.sendEmail({
+      to: toEmail,
+      subject: orgName ? `Your Password Has Been Reset — ${orgName}` : 'Your Password Has Been Reset',
+      html: wrapEmail(body, 'wave-green.svg'),
     });
   },
 

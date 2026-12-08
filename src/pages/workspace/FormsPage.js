@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiGet, apiDelete } from '../../api/client';
+import { apiGet, apiPut, apiDelete } from '../../api/client';
 import {
   FileText, Plus, Search, Copy, Check, ExternalLink,
-  Users, Edit, Trash2, Eye, ShieldCheck, RefreshCw, BarChart2
+  Users, Edit, Trash2, RefreshCw, BarChart2, Power
 } from 'lucide-react';
 
 function FormsPage() {
@@ -12,9 +12,10 @@ function FormsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'ACTIVE' | 'INACTIVE'
   const [copiedSlug, setCopiedSlug] = useState(null);
   const [deleteLoadingId, setDeleteLoadingId] = useState(null);
+  const [statusLoadingId, setStatusLoadingId] = useState(null);
 
   const fetchForms = async () => {
     setLoading(true);
@@ -36,11 +37,26 @@ function FormsPage() {
   }, []);
 
   const handleCopyLink = (slug) => {
-    const origin = window.location.origin;
-    const url = `${origin}/forms/${slug}`;
+    const url = `${window.location.origin}/forms/${slug}`;
     navigator.clipboard.writeText(url);
     setCopiedSlug(slug);
     setTimeout(() => setCopiedSlug(null), 2500);
+  };
+
+  const handleToggleFormStatus = async (form) => {
+    const currentIsActive = (form.status || '').toLowerCase() === 'active';
+    const nextStatus = currentIsActive ? 'Inactive' : 'Active';
+    setStatusLoadingId(form.id);
+    try {
+      await apiPut(`/api/forms/${form.id}`, { status: nextStatus });
+      setForms((prev) =>
+        prev.map((f) => (f.id === form.id ? { ...f, status: nextStatus } : f))
+      );
+    } catch (err) {
+      alert(`Failed to update form status: ${err.message}`);
+    } finally {
+      setStatusLoadingId(null);
+    }
   };
 
   const handleDeleteForm = async (formId, formName) => {
@@ -59,9 +75,11 @@ function FormsPage() {
   };
 
   const filteredForms = forms.filter((form) => {
-    const matchesSearch = (form.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    const normalizedStatus = (form.status || 'Active').toUpperCase() === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE';
+    const matchesSearch =
+      (form.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       (form.slug || '').toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesStatus = statusFilter === 'ALL' || (form.status || 'Draft').toUpperCase() === statusFilter.toUpperCase();
+    const matchesStatus = statusFilter === 'ALL' || normalizedStatus === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
@@ -71,7 +89,6 @@ function FormsPage() {
 
   return (
     <div style={{ padding: '24px 32px', maxWidth: 1400, margin: '0 auto' }}>
-      {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 28 }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
@@ -120,46 +137,28 @@ function FormsPage() {
         </div>
       </div>
 
-      {/* Metrics Summary Cards */}
+      {/* Summary Cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 20, marginBottom: 28 }}>
-        <div style={{
-          background: '#fff', borderRadius: 16, padding: '20px 24px',
-          border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.03)'
-        }}>
-          <div style={{ color: '#64748b', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 8 }}>
-            Total Forms
-          </div>
+        <div style={{ background: '#fff', borderRadius: 16, padding: '20px 24px', border: '1px solid #e2e8f0' }}>
+          <div style={{ color: '#64748b', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: 8 }}>Total Forms</div>
           <div style={{ fontSize: '1.8rem', fontWeight: 800, color: '#0f172a' }}>{totalForms}</div>
         </div>
-
-        <div style={{
-          background: '#fff', borderRadius: 16, padding: '20px 24px',
-          border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.03)'
-        }}>
-          <div style={{ color: '#16a34a', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 8 }}>
-            Active Published Forms
-          </div>
+        <div style={{ background: '#fff', borderRadius: 16, padding: '20px 24px', border: '1px solid #e2e8f0' }}>
+          <div style={{ color: '#16a34a', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: 8 }}>Active Published Forms</div>
           <div style={{ fontSize: '1.8rem', fontWeight: 800, color: '#16a34a' }}>{activeForms}</div>
         </div>
-
-        <div style={{
-          background: '#fff', borderRadius: 16, padding: '20px 24px',
-          border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.03)'
-        }}>
-          <div style={{ color: '#4f46e5', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 8 }}>
-            Total Submissions Collected
-          </div>
+        <div style={{ background: '#fff', borderRadius: 16, padding: '20px 24px', border: '1px solid #e2e8f0' }}>
+          <div style={{ color: '#4f46e5', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: 8 }}>Total Submissions Collected</div>
           <div style={{ fontSize: '1.8rem', fontWeight: 800, color: '#4f46e5' }}>{totalSubmissions}</div>
         </div>
       </div>
 
-      {/* Controls Bar */}
+      {/* Search & Status Filters (ALL / ACTIVE / INACTIVE only) */}
       <div style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap',
         gap: 16, marginBottom: 24, background: '#fff', padding: '16px 20px',
         borderRadius: 14, border: '1px solid #e2e8f0'
       }}>
-        {/* Search */}
         <div style={{ position: 'relative', width: 340 }}>
           <Search size={16} style={{ position: 'absolute', left: 14, top: 12, color: '#94a3b8' }} />
           <input
@@ -174,10 +173,9 @@ function FormsPage() {
           />
         </div>
 
-        {/* Filters */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span style={{ fontSize: '0.82rem', color: '#64748b', fontWeight: 600 }}>Status:</span>
-          {['ALL', 'ACTIVE', 'DRAFT', 'INACTIVE'].map((st) => (
+          {['ALL', 'ACTIVE', 'INACTIVE'].map((st) => (
             <button
               key={st}
               type="button"
@@ -195,53 +193,23 @@ function FormsPage() {
         </div>
       </div>
 
-      {/* Content Area */}
+      {/* Cards Grid */}
       {loading ? (
-        <div style={{ textAlign: 'center', padding: '60px 0', color: '#64748b' }}>
-          <RefreshCw size={24} className="spin" style={{ marginBottom: 12 }} />
-          <div>Loading Forms…</div>
-        </div>
+        <div style={{ textAlign: 'center', padding: '60px 0', color: '#64748b' }}>Loading Forms…</div>
       ) : error ? (
-        <div style={{
-          padding: 24, borderRadius: 12, background: '#fef2f2',
-          border: '1px solid #fecaca', color: '#991b1b', textAlign: 'center'
-        }}>
-          {error}
-        </div>
+        <div style={{ padding: 24, borderRadius: 12, background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', textAlign: 'center' }}>{error}</div>
       ) : filteredForms.length === 0 ? (
-        <div style={{
-          textAlign: 'center', padding: '60px 24px', background: '#fff',
-          borderRadius: 16, border: '1px dashed #cbd5e1'
-        }}>
+        <div style={{ textAlign: 'center', padding: '60px 24px', background: '#fff', borderRadius: 16, border: '1px dashed #cbd5e1' }}>
           <FileText size={48} color="#94a3b8" style={{ marginBottom: 16 }} />
-          <h3 style={{ margin: '0 0 8px', fontSize: '1.2rem', color: '#0f172a' }}>
-            {searchTerm || statusFilter !== 'ALL' ? 'No matching forms found' : 'No forms created yet'}
-          </h3>
-          <p style={{ margin: '0 0 20px', color: '#64748b', fontSize: '0.9rem' }}>
-            {searchTerm || statusFilter !== 'ALL'
-              ? 'Try updating your search query or filter options.'
-              : 'Create your first generic CRM Form to capture leads from your website, campaigns, or social channels.'}
-          </p>
-          {!searchTerm && statusFilter === 'ALL' && (
-            <button
-              type="button"
-              onClick={() => navigate('/workspace/forms/new')}
-              style={{
-                padding: '10px 24px', borderRadius: 10, border: 'none',
-                background: '#4f46e5', color: '#fff', fontWeight: 700, cursor: 'pointer'
-              }}
-            >
-              Create Your First Form
-            </button>
-          )}
+          <h3 style={{ margin: '0 0 8px', fontSize: '1.2rem', color: '#0f172a' }}>No matching forms found</h3>
+          <p style={{ margin: '0 0 20px', color: '#64748b', fontSize: '0.9rem' }}>Try updating your search or status filter.</p>
         </div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: 24 }}>
           {filteredForms.map((form) => {
             const isCopied = copiedSlug === form.slug;
-            const statusUpper = (form.status || 'DRAFT').toUpperCase();
-            const statusColor = statusUpper === 'ACTIVE' ? '#16a34a' : statusUpper === 'DRAFT' ? '#d97706' : '#64748b';
-            const statusBg = statusUpper === 'ACTIVE' ? '#f0fdf4' : statusUpper === 'DRAFT' ? '#fffbeb' : '#f1f5f9';
+            const isActive = (form.status || '').toLowerCase() === 'active';
+            const statusUpper = isActive ? 'ACTIVE' : 'INACTIVE';
 
             return (
               <div
@@ -249,20 +217,37 @@ function FormsPage() {
                 style={{
                   background: '#fff', borderRadius: 16, padding: '24px',
                   border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.03)',
-                  display: 'flex', flexDirection: 'column', justifyContent: 'space-between',
-                  transition: 'all 0.2s ease'
+                  display: 'flex', flexDirection: 'column', justifyContent: 'space-between'
                 }}
               >
                 <div>
-                  {/* Top Status & Submissions Pill */}
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-                    <span style={{
-                      padding: '4px 10px', borderRadius: 20, fontSize: '0.72rem',
-                      fontWeight: 700, color: statusColor, background: statusBg,
-                      textTransform: 'uppercase', letterSpacing: 0.5
-                    }}>
-                      ● {statusUpper}
-                    </span>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{
+                        padding: '4px 10px', borderRadius: 20, fontSize: '0.72rem',
+                        fontWeight: 700,
+                        color: isActive ? '#16a34a' : '#64748b',
+                        background: isActive ? '#f0fdf4' : '#f1f5f9',
+                        textTransform: 'uppercase', letterSpacing: 0.5
+                      }}>
+                        ● {statusUpper}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={statusLoadingId === form.id}
+                        onClick={() => handleToggleFormStatus(form)}
+                        title={isActive ? 'Set Inactive' : 'Set Active'}
+                        style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 4,
+                          padding: '4px 9px', borderRadius: 8, fontSize: '0.72rem', fontWeight: 700,
+                          border: '1px solid #cbd5e1', background: '#fff', color: '#334155',
+                          cursor: statusLoadingId === form.id ? 'not-allowed' : 'pointer'
+                        }}
+                      >
+                        <Power size={12} />
+                        {statusLoadingId === form.id ? 'Saving…' : isActive ? 'Make Inactive' : 'Make Active'}
+                      </button>
+                    </div>
 
                     <span style={{
                       display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem',
@@ -274,12 +259,10 @@ function FormsPage() {
                     </span>
                   </div>
 
-                  {/* Form Title */}
                   <h3 style={{ margin: '0 0 8px', fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>
                     {form.name}
                   </h3>
 
-                  {/* Description */}
                   <p style={{
                     margin: '0 0 16px', color: '#64748b', fontSize: '0.85rem',
                     lineHeight: 1.5, display: '-webkit-box', WebkitLineClamp: 2,
@@ -288,7 +271,6 @@ function FormsPage() {
                     {form.description || 'Generic CRM lead capture form.'}
                   </p>
 
-                  {/* Public Link Pill */}
                   <div style={{
                     display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                     background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10,
@@ -303,7 +285,6 @@ function FormsPage() {
                     <button
                       type="button"
                       onClick={() => handleCopyLink(form.slug)}
-                      title="Copy Public Form URL"
                       style={{
                         border: 'none', background: isCopied ? '#16a34a' : '#e2e8f0',
                         color: isCopied ? '#fff' : '#475569', borderRadius: 6,
@@ -317,7 +298,6 @@ function FormsPage() {
                   </div>
                 </div>
 
-                {/* Actions Footer */}
                 <div style={{
                   display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10,
                   borderTop: '1px solid #f1f5f9', paddingTop: 16

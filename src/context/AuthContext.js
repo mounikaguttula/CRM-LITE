@@ -1,13 +1,30 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import { apiGet, apiPost } from '../api/client';
-import { getAuthToken, setAuthSession, clearAuthSession, getStoredUser } from '../utils/authStorage';
+import { getAuthToken, setAuthSession, clearAuthSession } from '../utils/authStorage';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  // State for pre-timeout warning modal (user can still stay signed in)
+  const [showWarningModal, setShowWarningModal] = useState(false);
+  const [warningRemaining, setWarningRemaining] = useState(60);
+
+  // State for expired-session modal (triggered by backend 401 or another tab logging out)
+  const [sessionExpiredModal, setSessionExpiredModal] = useState({
+    open: false,
+    message: 'Your session has expired. Please log in again.',
+  });
+
+  const showWarningRef = useRef(false);
+  const resetTimersRef = useRef(null);
+
+  useEffect(() => {
+    showWarningRef.current = showWarningModal;
+  }, [showWarningModal]);
 
   useEffect(() => {
     let isMounted = true;
@@ -62,6 +79,26 @@ export function AuthProvider({ children }) {
     return () => { isMounted = false; };
   }, []);
 
+  // Listen for 401 session-expired events dispatched by client.js
+  useEffect(() => {
+    const handleSessionExpiredEvent = (event) => {
+      if (typeof window !== 'undefined' && window.location.pathname.startsWith('/login')) {
+        return;
+      }
+      // Prevent client.js from hard-redirecting immediately so the popup shows cleanly
+      event.preventDefault();
+      setShowWarningModal(false);
+      setUser(null);
+      setSessionExpiredModal({
+        open: true,
+        message: event?.detail?.message || 'Your session has expired due to inactivity. Please log in again.',
+      });
+    };
+
+    window.addEventListener('crm:session-expired', handleSessionExpiredEvent);
+    return () => window.removeEventListener('crm:session-expired', handleSessionExpiredEvent);
+  }, []);
+
   async function login(credentials) {
     setLoading(true);
     try {
@@ -85,6 +122,8 @@ export function AuthProvider({ children }) {
       const userActivityKey = `crm_last_user_activity_${formattedUser.id}`;
       localStorage.setItem(userActivityKey, String(Date.now()));
 
+      setSessionExpiredModal({ open: false, message: '' });
+      setShowWarningModal(false);
       setUser(formattedUser);
       setAuthSession(token, formattedUser);
       return { user: formattedUser, token };
@@ -104,23 +143,21 @@ export function AuthProvider({ children }) {
       }
       await apiPost('/auth/logout', {}).catch(() => null);
     } finally {
+      setShowWarningModal(false);
+      setSessionExpiredModal({ open: false, message: '' });
       clearAuthSession();
       setUser(null);
     }
   }
 
-  // State for 30-second warning modal
-  const [showWarningModal, setShowWarningModal] = useState(false);
-  const [warningRemaining, setWarningRemaining] = useState(30);
-
-  // 5-Minute Per-User Idle Session Timeout & Warning Monitor
+  // Per-User Idle Session Timeout & Warning Monitor
   useEffect(() => {
     if (!user || !user.id) return;
 
     const userId = user.id;
     const userActivityKey = `crm_last_user_activity_${userId}`;
-    const IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 3,600,000 ms (1 hour / 60 minutes)
-    const WARNING_THRESHOLD_MS = 59 * 60 * 1000; // 3,540,000 ms (59 minutes - shows warning modal 60s before timeout)
+    const IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 60 minutes
+    const WARNING_THRESHOLD_MS = 59 * 60 * 1000; // 59 minutes (shows modal 60s before timeout)
     const PING_INTERVAL_MS = 45 * 1000; // 45 seconds
 
     let warningTimer = null;
@@ -130,7 +167,6 @@ export function AuthProvider({ children }) {
     let lastThrottleTime = 0;
     let isTimingOut = false;
 
-    // Initialize or refresh user activity timestamp if missing or expired (> 1 hour)
     const storedAct = localStorage.getItem(userActivityKey);
     const nowMs = Date.now();
     if (!storedAct || (nowMs - parseInt(storedAct, 10)) >= IDLE_TIMEOUT_MS) {
@@ -141,23 +177,26 @@ export function AuthProvider({ children }) {
       if (isTimingOut) return;
       isTimingOut = true;
       try {
-        await apiPost('/auth/idle-timeout', {}).catch(() => null);
+        await apiPost('/auth/idle-timeout', {}, { isUserActivity: false }).catch(() => null);
       } finally {
         clearAuthSession();
-        setUser(null);
         localStorage.removeItem(userActivityKey);
-        if (typeof window !== 'undefined') {
-          window.location.assign('/login?reason=idle_timeout');
-        }
+        setShowWarningModal(false);
+        setUser(null);
+        setSessionExpiredModal({
+          open: true,
+          message: 'You have been logged out due to inactivity. Please log in again.',
+        });
       }
     };
 
-    const startWarningState = () => {
+    const startWarningState = (remainingMs) => {
+      const initialSeconds = Math.max(1, Math.ceil(remainingMs / 1000));
       setShowWarningModal(true);
-      setWarningRemaining(30);
+      setWarningRemaining(initialSeconds);
 
       if (countdownInterval) clearInterval(countdownInterval);
-      let count = 30;
+      let count = initialSeconds;
       countdownInterval = setInterval(() => {
         count -= 1;
         if (count >= 0) {
@@ -190,10 +229,12 @@ export function AuthProvider({ children }) {
       }
 
       if (remainingWarningMs <= 0) {
-        startWarningState();
+        startWarningState(remainingTimeoutMs);
       } else {
         warningTimer = setTimeout(() => {
-          startWarningState();
+          const latestLast = parseInt(localStorage.getItem(userActivityKey) || String(Date.now()), 10);
+          const left = Math.max(1000, IDLE_TIMEOUT_MS - (Date.now() - latestLast));
+          startWarningState(left);
         }, remainingWarningMs);
       }
 
@@ -202,18 +243,19 @@ export function AuthProvider({ children }) {
       }, remainingTimeoutMs);
     };
 
+    resetTimersRef.current = resetTimers;
+
     const handleUserInteraction = () => {
+      // While the warning modal is visible, require clicking "Stay signed in" or "Log out"
+      if (showWarningRef.current) return;
+
       const now = Date.now();
-      if (now - lastThrottleTime < 1000) return; // Throttle to 1 second
+      if (now - lastThrottleTime < 1000) return;
       lastThrottleTime = now;
 
-      // Update local storage for multi-tab sync
       localStorage.setItem(userActivityKey, String(now));
-
-      // Reset timers locally
       resetTimers();
 
-      // Throttled backend activity ping (once every 45s of active working)
       if (now - lastPingTime > PING_INTERVAL_MS) {
         lastPingTime = now;
         apiPost('/auth/ping', {}, { isUserActivity: true }).catch((err) => {
@@ -224,27 +266,46 @@ export function AuthProvider({ children }) {
       }
     };
 
-    // Storage event for multi-tab sync across tabs for the SAME user
     const handleStorageEvent = (e) => {
+      // Another tab cleared the auth token (logged out or timed out)
+      if (e.key === 'token' && !e.newValue) {
+        clearWarningState();
+        if (warningTimer) clearTimeout(warningTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        setUser(null);
+        setSessionExpiredModal({
+          open: true,
+          message: 'Your session ended in another tab. Please log in again.',
+        });
+        return;
+      }
+
       if (e.key === userActivityKey && e.newValue) {
         resetTimers();
       }
     };
 
-    // Listen ONLY to meaningful interaction events (no mousemove or hover)
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        resetTimers();
+      }
+    };
+
     const events = ['mousedown', 'click', 'keydown', 'touchstart', 'scroll', 'pointerdown'];
     events.forEach((evt) => window.addEventListener(evt, handleUserInteraction, { passive: true }));
     window.addEventListener('storage', handleStorageEvent);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    // Initial timer setup
     resetTimers();
 
     return () => {
+      resetTimersRef.current = null;
       if (warningTimer) clearTimeout(warningTimer);
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (countdownInterval) clearInterval(countdownInterval);
       events.forEach((evt) => window.removeEventListener(evt, handleUserInteraction));
       window.removeEventListener('storage', handleStorageEvent);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [user?.id]);
 
@@ -254,18 +315,29 @@ export function AuthProvider({ children }) {
     const now = Date.now();
     localStorage.setItem(userActivityKey, String(now));
     setShowWarningModal(false);
+    if (resetTimersRef.current) {
+      resetTimersRef.current();
+    }
 
     try {
       await apiPost('/auth/ping', {}, { isUserActivity: true });
     } catch (err) {
       if (err?.status === 401) {
         clearAuthSession();
-        setUser(null);
         localStorage.removeItem(userActivityKey);
-        if (typeof window !== 'undefined') {
-          window.location.assign('/login?reason=idle_timeout');
-        }
+        setUser(null);
+        setSessionExpiredModal({
+          open: true,
+          message: 'Your session has already expired. Please log in again.',
+        });
       }
+    }
+  };
+
+  const handleConfirmSessionExpired = () => {
+    setSessionExpiredModal({ open: false, message: '' });
+    if (typeof window !== 'undefined') {
+      window.location.assign('/login?reason=idle_timeout');
     }
   };
 
@@ -282,7 +354,7 @@ export function AuthProvider({ children }) {
     >
       {children}
 
-      {/* 30-Second Session Expiry Warning Modal (Portaled directly to document.body) */}
+      {/* Pre-Timeout Warning Modal */}
       {showWarningModal && ReactDOM.createPortal(
         <div
           style={{
@@ -377,6 +449,87 @@ export function AuthProvider({ children }) {
                 Stay signed in
               </button>
             </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Session Expired Modal (prevents silent redirects on 401 or multi-tab logout) */}
+      {sessionExpiredModal.open && ReactDOM.createPortal(
+        <div
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.78)',
+            backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: 'blur(8px)',
+            zIndex: 9999999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '420px',
+              background: '#ffffff',
+              borderRadius: '20px',
+              padding: '28px 24px',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
+              border: '1px solid #e2e8f0',
+              textAlign: 'center',
+            }}
+          >
+            <div
+              style={{
+                width: '56px',
+                height: '56px',
+                borderRadius: '16px',
+                background: '#fee2e2',
+                color: '#dc2626',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginBottom: '16px',
+              }}
+            >
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            </div>
+
+            <h3 style={{ fontSize: '20px', fontWeight: '800', color: '#0f172a', margin: '0 0 8px 0' }}>
+              Session Expired
+            </h3>
+            <p style={{ fontSize: '14px', color: '#64748b', margin: '0 0 22px 0', lineHeight: '1.5' }}>
+              {sessionExpiredModal.message}
+            </p>
+
+            <button
+              type="button"
+              onClick={handleConfirmSessionExpired}
+              style={{
+                width: '100%',
+                height: '44px',
+                borderRadius: '12px',
+                border: 'none',
+                background: 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)',
+                color: '#ffffff',
+                fontWeight: '700',
+                fontSize: '14px',
+                cursor: 'pointer',
+                boxShadow: '0 4px 12px rgba(99, 102, 241, 0.35)',
+              }}
+            >
+              Log in again
+            </button>
           </div>
         </div>,
         document.body
