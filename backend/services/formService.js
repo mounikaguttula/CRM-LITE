@@ -4,6 +4,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const dbClient = supabaseAdmin || supabase;
 const objectService = require('./objectService');
 const emailService = require('./emailService');
+const metadataService = require('./metadataService');
 
 // Helper to validate UUID
 const isUuid = (val) => Boolean(val && typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
@@ -88,9 +89,6 @@ const formService = {
     };
   },
 
-  /**
-   * List all forms for an organization from universal_table
-   */
   /**
    * Helper: Sync live total_submissions count on a form record in universal_table
    */
@@ -298,11 +296,10 @@ const formService = {
     let slug = (payload.slug || name.toLowerCase().replace(/[^a-z0-9]/g, '-')).replace(/-+/g, '-').replace(/^-|-$/g, '');
     if (!slug) slug = `form-${Date.now()}`;
 
-    // Check slug uniqueness within organization
+    // Check slug uniqueness globally across all organizations (public URLs resolve by slug alone)
     const { data: existingSlug } = await dbClient
       .from('universal_table')
       .select('id')
-      .eq('organization_id', organizationId)
       .eq('object_type_id', formDefId)
       .eq('is_deleted', false)
       .ilike('data->>slug', slug);
@@ -396,17 +393,17 @@ const formService = {
 
     if (slug !== existing.slug) {
       const { formDefId } = await formService.ensureFormObjectTypes(organizationId);
+      // Enforce global slug uniqueness across all organizations (public URLs resolve by slug alone)
       const { data: existingSlug } = await dbClient
         .from('universal_table')
         .select('id')
-        .eq('organization_id', organizationId)
         .eq('object_type_id', formDefId)
         .neq('id', formId)
         .eq('is_deleted', false)
         .ilike('data->>slug', slug);
 
       if (existingSlug && existingSlug.length > 0) {
-        throw new Error(`Public URL slug '${slug}' is already in use by another form in your organization.`);
+        throw new Error(`Public URL slug '${slug}' is already in use. Please choose a different slug.`);
       }
     }
 
@@ -636,8 +633,75 @@ const formService = {
     const utmCampaign = metaParams.utm_campaign || submittedFields.utm_campaign || form.name;
     const referrer = metaParams.referrer || submittedFields.referrer || '';
 
+    // Dynamically fetch Lead field definitions for this organization so newly added custom fields map automatically
+    let leadFieldDefs = [];
+    try {
+      const leadDef = await metadataService.getObjectDefinition('lead', organizationId);
+      leadFieldDefs = leadDef?.fields || [];
+    } catch (metaErr) {
+      console.warn('[FormService] Could not load Lead field definitions:', metaErr.message);
+    }
+
+    const PROTECTED_LEAD_KEYS = new Set([
+      'id', 'name', 'status', 'owner', 'owner_id', 'parent_id', 'secondary_parent_id',
+      'organization_id', 'object_type_id', 'data', 'created_at', 'updated_at',
+      'created_by', 'updated_by', 'modified_by', 'is_deleted', 'deleted_at', 'deleted_by',
+      'segment_ids', 'segments', 'lead_source',
+    ]);
+
+    const STANDARD_LEAD_KEYS = new Set([
+      'first_name', 'last_name', 'email', 'phone', 'company', 'title', 'job_title',
+      'designation', 'role', 'address', 'country', 'number_of_employees',
+      'company_size', 'industry', 'description',
+    ]);
+
+    const normalizeFieldValue = (rawVal, fieldType) => {
+      if (rawVal === undefined || rawVal === null) return undefined;
+      if (typeof rawVal === 'object' && !Array.isArray(rawVal)) return undefined;
+      if (Array.isArray(rawVal)) {
+        if (rawVal.some((x) => x !== null && typeof x === 'object')) return undefined;
+        const joined = rawVal.map((x) => String(x ?? '').trim()).filter(Boolean).join(', ');
+        return joined ? joined.slice(0, 2000) : undefined;
+      }
+      if (fieldType === 'boolean') {
+        if (typeof rawVal === 'boolean') return rawVal;
+        const lower = String(rawVal).trim().toLowerCase();
+        if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+        if (lower === 'false' || lower === '0' || lower === 'no') return false;
+        return undefined;
+      }
+      const text = String(rawVal).trim();
+      if (!text) return undefined;
+      if (fieldType === 'number') {
+        const num = Number(text);
+        return Number.isNaN(num) ? undefined : num;
+      }
+      return text.slice(0, 2000);
+    };
+
+    const dynamicLeadFields = {};
+    for (const def of leadFieldDefs) {
+      const apiName = String(def.name || def.api_name || '').trim();
+      if (!apiName || PROTECTED_LEAD_KEYS.has(apiName) || STANDARD_LEAD_KEYS.has(apiName)) continue;
+
+      const mappedFormKey = mapping[apiName];
+      const rawVal =
+        extractedTargets[apiName] !== undefined
+          ? extractedTargets[apiName]
+          : (mappedFormKey && submittedFields[mappedFormKey] !== undefined
+            ? submittedFields[mappedFormKey]
+            : submittedFields[apiName]);
+
+      const fType = String(def.type || def.field_type || '').toLowerCase();
+      const cleanedVal = normalizeFieldValue(rawVal, fType);
+      if (cleanedVal !== undefined) {
+        dynamicLeadFields[apiName] = cleanedVal;
+      }
+    }
+
     // 1. Create Lead record in universal_table
     const leadPayload = {
+      ...dynamicLeadFields, // spread first so standard/protected fields below can never be overwritten
       name: fullName,
       first_name: firstName || fullName.split(' ')[0],
       last_name: lastName || fullName.split(' ').slice(1).join(' ') || firstName,
@@ -900,11 +964,7 @@ const formService = {
 
   /**
    * Email Registrants Feature:
-   * Dispatches personalized emails to all valid registered email addresses for a form
-   */
-  /**
-   * Email Registrants Feature:
-   * Dispatches personalized emails to form registrants with audience targeting ('unsent' | 'all')
+   * Dispatches personalized emails to form registrants with audience targeting ('unsent' | 'all' | 'custom')
    * Tracks email_sent and last_email_sent_at per submission to prevent duplicate spamming
    */
   sendFormRegistrantsEmail: async (formId, { subject, body, targetAudience = 'unsent', attendanceFilter = null, submission_ids = null, custom_emails = null }, organizationId) => {
@@ -1281,4 +1341,3 @@ const formService = {
 };
 
 module.exports = formService;
-
